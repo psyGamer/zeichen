@@ -12,8 +12,12 @@
     .minimum_zig_version = "0.17.1",
     .dependencies = .{
         .translate_c = .{
-            .url = "git+https://codeberg.org/ziglang/translate-c#414fdcfcd2a6d10746c90b21bf7f9793af978552",
-            .hash = "translate_c-3.0.0-dev.2-Q_BUWmloBwDPwmvGAVW5q5cR7wtEQL4HFVKWpSJQyejR",
+            .url = "git+https://codeberg.org/ziglang/translate-c?ref=zig-0.17.x#cfac21f3199b2b02ce3fd7db652aa456421fe4ab",
+            .hash = "translate_c-2.0.2-Q_BUWvBNBwDnyehSiuAJmdFcMYHYGA-Jc3KiYdrV2Dqx",
+        },
+        .freetype = .{
+            .url = "https://download.sourceforge.net/freetype/freetype-2.15.0.tar.gz",
+            .hash = "N-V-__8AAOifNQHeG8LWEk8vTKJvdEHXW0b89201Lv65Zcj1",
         },
     },
 }
