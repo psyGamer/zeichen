@@ -1,7 +1,10 @@
 const std = @import("std");
 const c = @import("freetype");
 
-const log = std.log.scoped(.zeichen_freetype);
+pub const name = "FreeType";
+pub const log_scope = .zeichen_freetype;
+
+const log = std.log.scoped(log_scope);
 
 var library: c.FT_Library = undefined;
 
@@ -9,7 +12,9 @@ pub fn init() !void {
     try check(c.FT_Init_FreeType(&library), "initialize library");
 }
 
-pub fn deinit() void {}
+pub fn deinit() void {
+    _ = c.FT_Done_FreeType(library);
+}
 
 fn check(err: c.FT_Error, desc: []const u8) Error!void {
     if (err == c.FT_Err_Ok) {
