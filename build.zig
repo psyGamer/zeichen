@@ -64,6 +64,7 @@ pub fn build(b: *std.Build) void {
         .imports = &.{
             .{ .name = "build-options", .module = options.createModule() },
             .{ .name = "freetype", .module = freetype_trans.mod },
+            .{ .name = "kb", .module = kb_trans.mod },
         },
     });
     const lib = b.addLibrary(.{

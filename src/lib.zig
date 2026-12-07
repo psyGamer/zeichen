@@ -11,24 +11,104 @@ comptime {
 const log_scope = .zeichen;
 const log = std.log.scoped(log_scope);
 
+const Library = @This();
+
+const NullBackend = struct {};
+
 /// Backend which is responsible for interacting with the system.
-const system_backend = switch (build_options.system_backend) {
-    .none => struct {},
+const SystemBackend = switch (build_options.system_backend) {
+    .none => NullBackend,
 };
 
 /// Backend which is responsible for rendering glyphs.
-const render_backend = switch (build_options.render_backend) {
-    .none => struct {},
+const RenderBackend = switch (build_options.render_backend) {
+    .none => NullBackend,
     .freetype => @import("backend/freetype.zig"),
 };
 
 /// Backend which is responsible for shaping text.
-const shaping_backend = switch (build_options.shaping_backend) {
-    .none => struct {},
+const ShapingBackend = switch (build_options.shaping_backend) {
+    .none => NullBackend,
     .kb => @import("backend/kb.zig"),
 };
 
-const std_options: std.Options = .{
+const BackendInfo = struct {
+    type: type,
+    field_name: []const u8,
+    human_name: []const u8,
+};
+
+/// List of all active backends.
+const backends: []const BackendInfo = b: {
+    var infos: []const BackendInfo = &.{};
+
+    if (SystemBackend != NullBackend) {
+        const info: BackendInfo = .{ .type = SystemBackend, .field_name = "system", .human_name = "system" };
+        infos = infos ++ .{info};
+    }
+    if (RenderBackend != NullBackend) {
+        const info: BackendInfo = .{ .type = RenderBackend, .field_name = "render", .human_name = "glyph rendering" };
+        infos = infos ++ .{info};
+    }
+    if (ShapingBackend != NullBackend) {
+        const info: BackendInfo = .{ .type = ShapingBackend, .field_name = "shaping", .human_name = "text shaping" };
+        infos = infos ++ .{info};
+    }
+
+    break :b infos;
+};
+
+const BackendData = b: {
+    var field_names: []const []const u8 = &.{};
+    var field_types: []const type = &.{};
+
+    for (backends) |backend| {
+        field_names = field_names ++ .{backend.field_name};
+        field_types = field_types ++ .{backend.type};
+    }
+
+    break :b @Struct(.auto, null, field_names, field_types, &@splat(.{}));
+};
+
+fn BackendResource(comptime name: []const u8) type {
+    var field_names: []const []const u8 = &.{};
+    var field_types: []const type = &.{};
+
+    for (backends) |backend| {
+        if (@hasDecl(backend.type, name)) {
+            field_names = field_names ++ .{backend.field_name};
+            field_types = field_types ++ .{@field(backend.type, name)};
+        }
+    }
+
+    return @Struct(.auto, null, field_names, field_types, &@splat(.{}));
+}
+
+/// List of all log scopes used by the library
+pub const log_scopes: []const @EnumLiteral() = b: {
+    var scopes: []const @EnumLiteral() = &.{log_scope};
+
+    for (backends) |backend| {
+        if (@hasDecl(backend.type, "log_scope")) {
+            scopes = scopes ++ .{backend.type.log_scope};
+        }
+    }
+
+    break :b scopes;
+};
+/// List of all log scopes with the configured log level
+pub const log_scope_levels: []const std.log.ScopeLevel = b: {
+    var scope_levels: []const std.log.ScopeLevel = &.{};
+
+    for (log_scopes) |scope| {
+        const scope_level: std.log.ScopeLevel = .{ .scope = scope, .level = std_options.log_level };
+        scope_levels = scope_levels ++ .{scope_level};
+    }
+
+    break :b scope_levels;
+};
+
+pub const std_options: std.Options = .{
     .log_level = switch (build_options.log_level) {
         .err => .err,
         .warn => .warn,
@@ -37,88 +117,74 @@ const std_options: std.Options = .{
     },
 };
 
-fn BackendResource(comptime name: []const u8) type {
-    const SystemType = if (@hasDecl(system_backend, name)) @field(system_backend, name) else void;
-    const RenderType = if (@hasDecl(render_backend, name)) @field(render_backend, name) else void;
-    const ShapingType = if (@hasDecl(shaping_backend, name)) @field(shaping_backend, name) else void;
-
-    return struct {
-        system: SystemType,
-        render: RenderType,
-        shaping: ShapingType,
-    };
-}
-
 const BackendFont = BackendResource("Font");
-const FontHandle = @TypeOf(font_pool).Handle;
-var font_pool: Pool(BackendFont) = .empty;
+const FontPool = Pool(BackendFont);
+pub const FontHandle = FontPool.Handle;
 
-/// List of all log scopes used by the library
-pub const log_scopes: []const @EnumLiteral() = b: {
-    var scopes: []const @EnumLiteral() = &.{log_scope};
+/// Allocator used for all allocations within the library.
+/// External dependency libraries might use their own allocator.
+allocator: std.mem.Allocator,
 
-    if (@hasDecl(system_backend, "log_scope"))
-        scopes = scopes ++ .{system_backend.log_scope};
-    if (@hasDecl(render_backend, "log_scope"))
-        scopes = scopes ++ .{render_backend.log_scope};
-    if (@hasDecl(shaping_backend, "log_scope"))
-        scopes = scopes ++ .{shaping_backend.log_scope};
+/// Holdes the backend-specific data for all active backends.
+backend_data: BackendData,
 
-    break :b scopes;
-};
-/// List of all log scopes with the configured log level
-pub const log_scope_levels: []const std.log.ScopeLevel = b: {
-    var scope_levels: []const std.log.ScopeLevel = &.{};
-    for (log_scopes) |scope| {
-        const scope_level: std.log.ScopeLevel = .{ .scope = scope, .level = std_options.log_level };
-        scope_levels = scope_levels ++ .{scope_level};
-    }
-    break :b scope_levels;
-};
+font_pool: FontPool,
 
 /// Initializes the library.
-pub fn init() !void {
-    if (@hasDecl(system_backend, "init")) {
-        try system_backend.init();
-        log.info("Initialized {s} system backend", .{system_backend.name});
-    }
-
-    if (@hasDecl(render_backend, "init")) {
-        try render_backend.init();
-        log.info("Initialized {s} glyph rendering backend", .{render_backend.name});
-    }
-
-    if (@hasDecl(shaping_backend, "init")) {
-        try shaping_backend.init();
-        log.info("Initialized {s} text shaping backend", .{shaping_backend.name});
-    }
-}
-/// Deinitializes the library.
-pub fn deinit() void {
-    if (@hasDecl(shaping_backend, "deinit")) {
-        shaping_backend.deinit();
-        log.info("Deinitialized {s} text shaping backend", .{shaping_backend.name});
-    }
-
-    if (@hasDecl(render_backend, "deinit")) {
-        render_backend.deinit();
-        log.info("Deinitialized {s} glyph rendering backend", .{render_backend.name});
-    }
-
-    if (@hasDecl(system_backend, "deinit")) {
-        system_backend.deinit();
-        log.info("Deinitialized {s} system backend", .{system_backend.name});
-    }
-}
-
-pub fn loadFont(allocator: std.mem.Allocator, data: []const u8) !FontHandle {
-    const value: BackendFont = .{
-        .system = try .load(data),
-        .render = try .load(data),
-        .shaping = try .load(data),
+pub fn init(allocator: std.mem.Allocator) !Library {
+    var library: Library = .{
+        .allocator = allocator,
+        .backend_data = undefined,
+        .font_pool = .empty,
     };
 
-    try font_pool.allocate(allocator, value);
+    inline for (backends) |backend| {
+        if (@hasDecl(backend.type, "init")) {
+            @field(library.backend_data, backend.field_name) = try .init(library.allocator);
+            log.info("Initialized {s} {s}", .{ backend.type.name, backend.human_name });
+        } else {
+            @field(library.backend_data, backend.field_name) = {};
+        }
+    }
+
+    return library;
+}
+/// Deinitializes the library.
+pub fn deinit(library: *Library) void {
+    inline for (backends) |backend| {
+        if (@hasDecl(backend.type, "deinit")) {
+            @field(library.backend_data, backend.field_name).deinit();
+            log.info("Deinitialized {s} {s}", .{ backend.type.name, backend.human_name });
+        }
+    }
+
+    var font_iter = library.font_pool.handleIterator();
+    while (font_iter.next()) |font| {
+        unloadFont(library, font);
+    }
+    library.font_pool.deinit(library.allocator);
+
+    library.* = undefined;
+}
+
+pub fn loadFontFromData(library: *Library, data: []const u8) !FontHandle {
+    var font: BackendFont = undefined;
+
+    inline for (@typeInfo(BackendFont).@"struct".field_names) |field_name| {
+        @field(font, field_name) = try .initFromData(@field(library.backend_data, field_name), data);
+    }
+
+    return try library.font_pool.allocate(library.allocator, font);
+}
+
+pub fn unloadFont(library: *Library, handle: FontHandle) void {
+    var font = library.font_pool.get(handle);
+
+    inline for (@typeInfo(BackendFont).@"struct".field_names) |field_name| {
+        @field(font, field_name).deinit(@field(library.backend_data, field_name));
+    }
+
+    library.font_pool.free(handle);
 }
 
 pub const Orientation = enum(u8) {

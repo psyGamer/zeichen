@@ -6,17 +6,38 @@ pub const log_scope = .zeichen_freetype;
 
 const log = std.log.scoped(log_scope);
 
-var library: c.FT_Library = undefined;
+const Backend = @This();
 
-pub fn init() !void {
+pub const Font = struct {
+    handle: c.FT_Face,
+
+    pub fn initFromData(backend: Backend, data: []const u8) !Font {
+        var handle: c.FT_Face = undefined;
+        // TODO: Support face indices
+        try check(c.FT_New_Memory_Face(backend.library, data.ptr, @intCast(data.len), 0, &handle), "create face from memory");
+
+        return .{ .handle = handle };
+    }
+
+    pub fn deinit(font: *Font, _: Backend) void {
+        check(c.FT_Done_Face(font.handle), "destroy face") catch {};
+    }
+};
+
+library: c.FT_Library,
+
+pub fn init(_: std.mem.Allocator) !Backend {
+    var library: c.FT_Library = undefined;
     try check(c.FT_Init_FreeType(&library), "initialize library");
+
+    return .{ .library = library };
 }
 
-pub fn deinit() void {
-    _ = c.FT_Done_FreeType(library);
+pub fn deinit(backend: *Backend) void {
+    check(c.FT_Done_FreeType(backend.library), "deinitialize library") catch {};
 }
 
-fn check(err: c.FT_Error, desc: []const u8) Error!void {
+inline fn check(err: c.FT_Error, desc: []const u8) Error!void {
     if (err == c.FT_Err_Ok) {
         @branchHint(.likely);
         return;
