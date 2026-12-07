@@ -13,7 +13,7 @@ pub export fn zeichen_init() ?zeichen_library {
         return null;
     };
 
-    zeichen.* = Zeichen.init(std.heap.c_allocator) catch |err| {
+    zeichen.* = Zeichen.init(.{ .allocator = std.heap.c_allocator }) catch |err| {
         log.err("Failed to initialize library: {t}", .{err});
         return null;
     };

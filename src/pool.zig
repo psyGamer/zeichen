@@ -9,6 +9,7 @@ pub fn Pool(comptime T: type) type {
             none = std.math.maxInt(u32),
             _,
         };
+        pub const Item = T;
 
         pub const empty: Self = .{
             .items = undefined,
@@ -33,6 +34,7 @@ pub fn Pool(comptime T: type) type {
         pub fn allocate(pool: *Self, allocator: std.mem.Allocator, value: T) !Handle {
             const handle = try pool.allocateHandle(allocator);
 
+            std.debug.assert(pool.free_list[@backingInt(handle)]);
             pool.items[@backingInt(handle)] = value;
             pool.free_list[@backingInt(handle)] = false;
 
@@ -40,13 +42,20 @@ pub fn Pool(comptime T: type) type {
         }
         /// Frees an item from the pool for a given handle.
         pub fn free(pool: *Self, handle: Handle) void {
+            std.debug.assert(!pool.free_list[@backingInt(handle)]);
             pool.free_list[@backingInt(handle)] = true;
             pool.last_index = @backingInt(handle);
         }
 
         /// Retrieves the item associated with the handle.
         pub fn get(pool: *const Self, handle: Handle) T {
+            std.debug.assert(!pool.free_list[@backingInt(handle)]);
             return pool.items[@backingInt(handle)];
+        }
+        /// Retrieves a pointer to the item associated with the handle.
+        pub fn getPtr(pool: *const Self, handle: Handle) *T {
+            std.debug.assert(!pool.free_list[@backingInt(handle)]);
+            return &pool.items[@backingInt(handle)];
         }
 
         fn Iterator(kind: enum { handle, item, entry }) type {

@@ -1,5 +1,6 @@
 const std = @import("std");
 const build_options = @import("build-options");
+const res = @import("res.zig");
 
 const Pool = @import("pool.zig").Pool;
 
@@ -39,7 +40,7 @@ const BackendInfo = struct {
 };
 
 /// List of all active backends.
-const backends: []const BackendInfo = b: {
+pub const backends: []const BackendInfo = b: {
     var infos: []const BackendInfo = &.{};
 
     if (SystemBackend != NullBackend) {
@@ -69,20 +70,6 @@ const BackendData = b: {
 
     break :b @Struct(.auto, null, field_names, field_types, &@splat(.{}));
 };
-
-fn BackendResource(comptime name: []const u8) type {
-    var field_names: []const []const u8 = &.{};
-    var field_types: []const type = &.{};
-
-    for (backends) |backend| {
-        if (@hasDecl(backend.type, name)) {
-            field_names = field_names ++ .{backend.field_name};
-            field_types = field_types ++ .{@field(backend.type, name)};
-        }
-    }
-
-    return @Struct(.auto, null, field_names, field_types, &@splat(.{}));
-}
 
 /// List of all log scopes used by the library
 pub const log_scopes: []const @EnumLiteral() = b: {
@@ -117,12 +104,10 @@ pub const std_options: std.Options = .{
     },
 };
 
-const BackendFont = BackendResource("Font");
+const BackendFont = res.BackendResource("Font");
 const FontPool = Pool(BackendFont);
 pub const FontHandle = FontPool.Handle;
 
-/// Allocator used for all allocations within the library.
-/// External dependency libraries might use their own allocator.
 allocator: std.mem.Allocator,
 
 /// Holdes the backend-specific data for all active backends.
@@ -130,17 +115,28 @@ backend_data: BackendData,
 
 font_pool: FontPool,
 
+pub const InitOptions = struct {
+    /// Allocator used for all allocations within the library.
+    /// External dependency libraries might use their own allocator.
+    allocator: std.mem.Allocator,
+
+    /// Precision to use for rendering glyphs at subpixel positions.
+    /// Useful when caching glyph textures after rendering them.
+    /// A value of `0` disables any rounding.
+    glyph_subpixel_divisions: u8 = 4,
+};
+
 /// Initializes the library.
-pub fn init(allocator: std.mem.Allocator) !Library {
+pub fn init(options: InitOptions) !Library {
     var library: Library = .{
-        .allocator = allocator,
+        .allocator = options.allocator,
         .backend_data = undefined,
         .font_pool = .empty,
     };
 
     inline for (backends) |backend| {
         if (@hasDecl(backend.type, "init")) {
-            @field(library.backend_data, backend.field_name) = try .init(library.allocator);
+            @field(library.backend_data, backend.field_name) = try .init(options);
             log.info("Initialized {s} {s}", .{ backend.type.name, backend.human_name });
         } else {
             @field(library.backend_data, backend.field_name) = {};
@@ -167,6 +163,8 @@ pub fn deinit(library: *Library) void {
     library.* = undefined;
 }
 
+/// Loads the font from the binary data.
+/// Supported font formats depend on the backing libraries.
 pub fn loadFontFromData(library: *Library, data: []const u8) !FontHandle {
     var font: BackendFont = undefined;
 
@@ -177,6 +175,7 @@ pub fn loadFontFromData(library: *Library, data: []const u8) !FontHandle {
     return try library.font_pool.allocate(library.allocator, font);
 }
 
+/// Unloads a previously loaded font.
 pub fn unloadFont(library: *Library, handle: FontHandle) void {
     var font = library.font_pool.get(handle);
 
@@ -187,39 +186,109 @@ pub fn unloadFont(library: *Library, handle: FontHandle) void {
     library.font_pool.free(handle);
 }
 
+// pub const GlyphOptions = struct {
+//     /// The ID for the glyph inside the provided font,
+//     id: u32,
+
+//     /// The font whic this glyph belongs to.
+//     font: FontHandle,
+
+//     /// Fractional X subpixel-position from 0 to 1.
+//     subpixel_x: f32,
+//     /// Fractional Y subpixel-position from 0 to 1.
+//     subpixel_y: f32,
+// };
+
+// /// Loads the given glyph from the font.
+// /// Metadata will be cached until the font is unloaded.
+// /// `unloadGlyph` should be called once the applicated has stored the rendered texture.
+// pub fn loadGlyph(library: *Library, options: GlyphOptions) void {
+//     if (!@hasDecl(RenderBackend, "loadGlyph")) {
+//         return error.NotSupportedByBackend;
+//     }
+//     _ = options; // autofix
+//     _ = library; // autofix
+// }
+
+// pub fn unloadGlyph(library: *Library) void {
+//     if (!@hasDecl(RenderBackend, "unloadGlyph")) {
+//         return error.NotSupportedByBackend;
+//     }
+//     _ = library; // autofix
+// }
+
 pub const Orientation = enum(u8) {
     horizontal,
     vertical,
 };
 
-pub const ShapedText = extern struct {
-    glyphs: [*]const ShapedGlyph,
-    glyph_count: usize,
-
-    width: u32,
-    height: u32,
-};
-
 pub const ShapedGlyph = extern struct {
-    /// X-offset of the glyph from the top-left corner.
-    x: u32,
-    /// Y-offset of the glyph from the top-left corner.
-    y: u32,
+    pub const subpixel_resolution = std.math.maxInt(u8) + 1;
 
-    texture: usize,
+    /// X offset of the glyph from the top-left corner.
+    offset_x: u16,
+    /// Y offset of the glyph from the top-left corner.
+    offset_y: u16,
+
+    /// X subpixel-position, mapped linearly to a range from 0 to 1.
+    subpixel_x: u8,
+    /// Y subpixel-position, mapped linearly to a range from 0 to 1.
+    subpixel_y: u8,
+
+    /// The font which this glyph is using.
+    font: FontHandle,
+    /// The ID of the glyph within the font.
+    id: u32,
 };
 
-pub const ShapeTextOptions = extern struct {
+pub const FontSize = union(enum) {
+    /// Height of the font in pixels.
+    pixels: u32,
+    /// Height of the font in points.
+    points: f32,
+
+    /// Conversion factor for converting font points into pixels.
+    pub const points_to_pixels = 4.0 / 3.0;
+    /// Conversion factor for converting pixels into font points.
+    pub const pixels_to_points = 3.0 / 4.0;
+
+    pub fn asPixels(size: FontSize) u32 {
+        return switch (size) {
+            .pixels => |px| px,
+            .points => |pt| @round(pt * points_to_pixels),
+        };
+    }
+    pub fn asPoints(size: FontSize) f32 {
+        return switch (size) {
+            .pixels => |px| @as(f32, @floatFromInt(px)) * pixels_to_points,
+            .points => |pt| pt,
+        };
+    }
+};
+
+pub const ShapeTextOptions = struct {
+    /// The UTF8 text which should be shaped.
+    text: []const u8,
+
+    /// The size of the text.
+    size: FontSize,
+
+    /// The fonts which should be used, ordered from fallback to preferred.
+    fonts: []const FontHandle,
+
     /// Maximum line length for the layed out text, before wrapping to the next line.
     /// Represents width in `.horizontal` and height in `.vertical` orientation mode.
-    max_line_length: u32 = std.math.maxInt(u32),
+    max_line_length: f32 = std.math.floatMax(f32),
 
     /// Orientation for the text.
-    orientation: Orientation,
+    orientation: Orientation = .horizontal,
 };
 
 /// Shapes the given text with the provided options and provides a list of glyph positions.
-pub fn shapeTextUtf8(text: []const u8, options: *const ShapeTextOptions) void {
-    _ = text; // autofix
-    _ = options; // autofix
+pub fn shapeTextUtf8(library: Library, options: ShapeTextOptions) ![]const ShapedGlyph {
+    if (!@hasDecl(ShapingBackend, "shapeTextUtf8")) {
+        return error.NotSupportedByBackend;
+    }
+
+    return library.backend_data.shaping.shapeTextUtf8(library, options);
 }
