@@ -1,7 +1,6 @@
 const std = @import("std");
 const c = @import("freetype");
 const Library = @import("../lib.zig");
-const res = @import("../res.zig");
 
 pub const name = "FreeType";
 pub const log_scope = .zeichen_freetype;
@@ -33,27 +32,305 @@ pub const Font = struct {
 
 library: c.FT_Library,
 
-glyph_subpixel_divisions: u32,
-
-pub fn init(options: Library.InitOptions) !Backend {
+pub fn init(_: std.mem.Allocator) !Backend {
     var library: c.FT_Library = undefined;
     try check(c.FT_Init_FreeType(&library), "initialize library");
 
+    log.info("Initialized FreeType backend", .{});
     return .{
         .library = library,
-        .glyph_subpixel_divisions = options.glyph_subpixel_divisions,
     };
 }
 
 pub fn deinit(backend: *Backend) void {
     check(c.FT_Done_FreeType(backend.library), "deinitialize library") catch {};
+    log.info("Deinitialized FreeType backend", .{});
 }
 
-pub fn loadGlyph(backend: Backend, library: *Library, options: Library.GlyphOptions) void {
-    _ = backend; // autofix
+pub fn renderGlyph(_: Backend, library: *Library, options: Library.GlyphOptions) !Library.GlyphTexture {
+    const font = library.font_pool.getPtr(options.font).getRender();
 
-    const font = res.getBackendResource(library, .font, Backend, options.font);
-    _ = font; // autofix
+    const unit_size = 1 << 6;
+    const point_size_fixed: c.FT_F26Dot6 = @intFromFloat(options.size.asPoints() * unit_size);
+    try check(c.FT_Set_Char_Size(font.handle, point_size_fixed, point_size_fixed, 0, 0), "apply font size");
+
+    var load_flags: c.FT_Int32 = c.FT_LOAD_DEFAULT | c.FT_LOAD_RENDER;
+
+    if (!options.hinting) {
+        load_flags |= c.FT_LOAD_NO_HINTING;
+    }
+    switch (options.render_mode) {
+        .monochrome => load_flags |= c.FT_LOAD_MONOCHROME | c.FT_LOAD_TARGET_MONO,
+        .grayscale => load_flags |= c.FT_LOAD_TARGET_LIGHT,
+        .color => load_flags |= c.FT_LOAD_COLOR,
+        .horizontal_subpixel => load_flags |= c.FT_LOAD_TARGET_LCD,
+        .vertical_subpixel => load_flags |= c.FT_LOAD_TARGET_LCD_V,
+    }
+
+    try check(c.FT_Load_Glyph(font.handle, options.id, load_flags), "load glyph");
+
+    var glyph: c.FT_Glyph = undefined;
+    try check(c.FT_Get_Glyph(font.handle.*.glyph, &glyph), "get glyph");
+    errdefer c.FT_Done_Glyph(glyph);
+
+    // const delta: c.FT_Vector = .{
+    //     .x = @as(c.FT_F26Dot6, options.subpixel_x) * unit_size,
+    //     .y = @as(c.FT_F26Dot6, options.subpixel_y) * unit_size,
+    // };
+    // try check(c.FT_Glyph_Transform(glyph, null, &delta), "transform glyph");
+
+    var bounding_box: c.FT_BBox = undefined;
+    c.FT_Glyph_Get_CBox(glyph, c.FT_GLYPH_BBOX_GRIDFIT, &bounding_box);
+
+    const px_width = @divCeil(bounding_box.xMax - bounding_box.xMin, unit_size);
+    const px_height = @divCeil(bounding_box.yMax - bounding_box.yMin, unit_size);
+    log.debug("Bounding box: {},{}", .{ px_width, px_height });
+
+    const render_mode: c.FT_Render_Mode = switch (options.render_mode) {
+        .monochrome => c.FT_RENDER_MODE_MONO,
+        .grayscale, .color => c.FT_RENDER_MODE_LIGHT,
+        .horizontal_subpixel => c.FT_RENDER_MODE_LCD,
+        .vertical_subpixel => c.FT_RENDER_MODE_LCD_V,
+    };
+    try check(c.FT_Glyph_To_Bitmap(&glyph, render_mode, null, @intFromBool(true)), "convert glyph to bitmap");
+
+    const bitmap_glyph: c.FT_BitmapGlyph = @ptrCast(glyph);
+    const bitmap = bitmap_glyph.*.bitmap;
+
+    if (bitmap.buffer == null) {
+        return .{ .width = 0, .height = 0, .data = &.{} };
+    }
+
+    switch (options.output_format) {
+        .monochrome_1bpp => {
+            const width = bitmap.width;
+            const height = bitmap.rows;
+            const stride = @divCeil(width, 8);
+            const byte_width: u32 = @intCast(@min(stride, bitmap.pitch));
+            const data = try library.allocator.alloc(u8, stride * height);
+
+            var src: [*]const u8 = bitmap.buffer;
+            var dst: [*]u8 = data.ptr;
+
+            for (0..height) |_| {
+                switch (bitmap.pixel_mode) {
+                    c.FT_PIXEL_MODE_MONO => {
+                        @memcpy(dst[0..byte_width], src[0..byte_width]);
+                    },
+                    c.FT_PIXEL_MODE_GRAY, c.FT_PIXEL_MODE_LCD, c.FT_PIXEL_MODE_LCD_V => {
+                        @memset(dst[0..stride], 0);
+                        for (0..bitmap.width) |x| {
+                            if (src[x] >= 0x80)
+                                dst[@divFloor(x, 8)] |= @as(u8, 1) << @intCast(x % 8);
+                        }
+                    },
+                    c.FT_PIXEL_MODE_BGRA => {
+                        @memset(dst[0..stride], 0);
+                        for (0..bitmap.width) |x| {
+                            const b = @as(f32, @floatFromInt(src[x * 4 + 0])) / std.math.maxInt(u8);
+                            const g = @as(f32, @floatFromInt(src[x * 4 + 1])) / std.math.maxInt(u8);
+                            const r = @as(f32, @floatFromInt(src[x * 4 + 2])) / std.math.maxInt(u8);
+                            const a = @as(f32, @floatFromInt(src[x * 4 + 3])) / std.math.maxInt(u8);
+
+                            const y = if (a == 0) 0 else srgbToLuma(r / a, g / a, b / a);
+                            if (y >= 0.5)
+                                dst[@divFloor(x, 8)] |= @as(u8, 1) << @intCast(x % 8);
+                        }
+                    },
+                    else => {
+                        @memset(dst[0..stride], 0);
+                        log.err("Unsupported bitmap pixel mode {} for output format {t}", .{ bitmap.pixel_mode, options.output_format });
+                    },
+                }
+
+                if (bitmap.pitch >= 0)
+                    src += @abs(bitmap.pitch)
+                else
+                    src -= @abs(bitmap.pitch);
+                dst += stride;
+            }
+
+            return .{ .width = width, .height = height, .data = data };
+        },
+        .grayscale_8bpp => {
+            const width = bitmap.width;
+            const height = bitmap.rows;
+            const stride = width;
+            const byte_width: u32 = @intCast(@min(stride, bitmap.pitch));
+            const data = try library.allocator.alloc(u8, stride * height);
+
+            var src: [*]const u8 = bitmap.buffer;
+            var dst: [*]u8 = data.ptr;
+
+            for (0..height) |_| {
+                switch (bitmap.pixel_mode) {
+                    c.FT_PIXEL_MODE_MONO => {
+                        for (0..bitmap.width) |x| {
+                            if (src[@divFloor(x, 8)] & (@as(u8, 1) << @intCast(x % 8)) != 0) {
+                                dst[x] = 0xFF;
+                            } else {
+                                dst[x] = 0x00;
+                            }
+                        }
+                    },
+                    c.FT_PIXEL_MODE_GRAY, c.FT_PIXEL_MODE_LCD, c.FT_PIXEL_MODE_LCD_V => {
+                        @memcpy(dst[0..byte_width], src[0..byte_width]);
+                    },
+                    c.FT_PIXEL_MODE_BGRA => {
+                        for (0..bitmap.width) |x| {
+                            const b = @as(f32, @floatFromInt(src[x * 4 + 0])) / std.math.maxInt(u8);
+                            const g = @as(f32, @floatFromInt(src[x * 4 + 1])) / std.math.maxInt(u8);
+                            const r = @as(f32, @floatFromInt(src[x * 4 + 2])) / std.math.maxInt(u8);
+                            const a = @as(f32, @floatFromInt(src[x * 4 + 3])) / std.math.maxInt(u8);
+
+                            const y = if (a == 0) 0 else srgbToLuma(r / a, g / a, b / a);
+                            dst[x] = @intFromFloat(y * std.math.maxInt(u8));
+                        }
+                    },
+                    else => {
+                        @memset(dst[0..stride], 0);
+                        log.err("Unsupported bitmap pixel mode {} for output format {t}", .{ bitmap.pixel_mode, options.output_format });
+                    },
+                }
+
+                if (bitmap.pitch >= 0)
+                    src += @abs(bitmap.pitch)
+                else
+                    src -= @abs(bitmap.pitch);
+                dst += stride;
+            }
+
+            return .{ .width = width, .height = height, .data = data };
+        },
+        .rgb_24bpp => {
+            const width = if (bitmap.pixel_mode == c.FT_PIXEL_MODE_LCD)
+                bitmap.width / 3
+            else
+                bitmap.width;
+            const stride = width * 3;
+            const height = bitmap.rows;
+            const byte_width: u32 = @intCast(@min(stride, bitmap.pitch));
+            const data = try library.allocator.alloc(u8, stride * height);
+
+            var src: [*]const u8 = bitmap.buffer;
+            var dst: [*]u8 = data.ptr;
+
+            for (0..height) |_| {
+                switch (bitmap.pixel_mode) {
+                    c.FT_PIXEL_MODE_MONO => {
+                        for (0..bitmap.width) |x| {
+                            if (src[@divFloor(x, 8)] & (@as(u8, 1) << @intCast(x % 8)) != 0) {
+                                dst[x * 3 + 0] = 0xFF;
+                                dst[x * 3 + 1] = 0xFF;
+                                dst[x * 3 + 2] = 0xFF;
+                            } else {
+                                dst[x * 3 + 0] = 0x00;
+                                dst[x * 3 + 1] = 0x00;
+                                dst[x * 3 + 2] = 0x00;
+                            }
+                        }
+                    },
+                    c.FT_PIXEL_MODE_GRAY, c.FT_PIXEL_MODE_LCD, c.FT_PIXEL_MODE_LCD_V => {
+                        @memcpy(dst[0..byte_width], src[0..byte_width]);
+                    },
+                    c.FT_PIXEL_MODE_BGRA => {
+                        for (0..bitmap.width) |x| {
+                            const b = @as(f32, @floatFromInt(src[x * 4 + 0])) / std.math.maxInt(u8);
+                            const g = @as(f32, @floatFromInt(src[x * 4 + 1])) / std.math.maxInt(u8);
+                            const r = @as(f32, @floatFromInt(src[x * 4 + 2])) / std.math.maxInt(u8);
+                            const a = @as(f32, @floatFromInt(src[x * 4 + 3])) / std.math.maxInt(u8);
+
+                            dst[x * 3 + 0] = @intFromFloat((if (a == 0) 0 else r / a) * std.math.maxInt(u8));
+                            dst[x * 3 + 1] = @intFromFloat((if (a == 0) 0 else g / a) * std.math.maxInt(u8));
+                            dst[x * 3 + 2] = @intFromFloat((if (a == 0) 0 else b / a) * std.math.maxInt(u8));
+                        }
+                    },
+                    else => {
+                        @memset(dst[0..stride], 0);
+                        log.err("Unsupported bitmap pixel mode {} for output format {t}", .{ bitmap.pixel_mode, options.output_format });
+                    },
+                }
+
+                if (bitmap.pitch >= 0)
+                    src += @abs(bitmap.pitch)
+                else
+                    src -= @abs(bitmap.pitch);
+                dst += stride;
+            }
+
+            return .{ .width = width, .height = height, .data = data };
+        },
+        .rgba_32bpp => {
+            const width = if (bitmap.pixel_mode == c.FT_PIXEL_MODE_LCD)
+                bitmap.width / 3
+            else
+                bitmap.width;
+            const stride = width * 4;
+            const height = bitmap.rows;
+            const byte_width: u32 = @intCast(@min(stride, bitmap.pitch));
+            const data = try library.allocator.alloc(u8, stride * height);
+
+            var src: [*]const u8 = bitmap.buffer;
+            var dst: [*]u8 = data.ptr;
+
+            for (0..height) |_| {
+                switch (bitmap.pixel_mode) {
+                    c.FT_PIXEL_MODE_MONO => {
+                        for (0..bitmap.width) |x| {
+                            if (src[@divFloor(x, 8)] & (@as(u8, 1) << @intCast(x % 8)) != 0) {
+                                dst[x * 4 + 0] = 0xFF;
+                                dst[x * 4 + 1] = 0xFF;
+                                dst[x * 4 + 2] = 0xFF;
+                                dst[x * 4 + 3] = 0xFF;
+                            } else {
+                                dst[x * 4 + 0] = 0x00;
+                                dst[x * 4 + 1] = 0x00;
+                                dst[x * 4 + 2] = 0x00;
+                                dst[x * 4 + 3] = 0x00;
+                            }
+                        }
+                    },
+                    c.FT_PIXEL_MODE_GRAY, c.FT_PIXEL_MODE_LCD, c.FT_PIXEL_MODE_LCD_V => {
+                        @memcpy(dst[0..byte_width], src[0..byte_width]);
+                    },
+                    c.FT_PIXEL_MODE_BGRA => {
+                        for (0..bitmap.width) |x| {
+                            const b = @as(f32, @floatFromInt(src[x * 4 + 0])) / std.math.maxInt(u8);
+                            const g = @as(f32, @floatFromInt(src[x * 4 + 1])) / std.math.maxInt(u8);
+                            const r = @as(f32, @floatFromInt(src[x * 4 + 2])) / std.math.maxInt(u8);
+                            const a = @as(f32, @floatFromInt(src[x * 4 + 3])) / std.math.maxInt(u8);
+
+                            dst[x * 4 + 0] = @intFromFloat((if (a == 0) 0 else r / a) * std.math.maxInt(u8));
+                            dst[x * 4 + 1] = @intFromFloat((if (a == 0) 0 else g / a) * std.math.maxInt(u8));
+                            dst[x * 4 + 2] = @intFromFloat((if (a == 0) 0 else b / a) * std.math.maxInt(u8));
+                            dst[x * 4 + 3] = @intFromFloat(a * std.math.maxInt(u8));
+                        }
+                    },
+                    else => {
+                        @memset(dst[0..stride], 0);
+                        log.err("Unsupported bitmap pixel mode {} for output format {t}", .{ bitmap.pixel_mode, options.output_format });
+                    },
+                }
+
+                if (bitmap.pitch >= 0)
+                    src += @abs(bitmap.pitch)
+                else
+                    src -= @abs(bitmap.pitch);
+                dst += stride;
+            }
+
+            return .{ .width = width, .height = height, .data = data };
+        },
+    }
+}
+
+pub fn freeGlyph(_: Backend, library: *Library, glyph: Library.GlyphTexture) void {
+    library.allocator.free(glyph.data);
+}
+
+fn srgbToLuma(r: f32, g: f32, b: f32) f32 {
+    // Why wouldn't you trust an Anime Girl the internet? (https://vt.social/@lina/115303461463719293)
+    return 0.299 * r + 0.518 * g + 0.183 * b;
 }
 
 inline fn check(err: c.FT_Error, desc: []const u8) !void {

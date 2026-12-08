@@ -9,7 +9,7 @@ const RenderBackend = enum {
     none,
     freetype,
 };
-const ShapingBackend = enum {
+const ShapeBackend = enum {
     none,
     kb,
 };
@@ -23,6 +23,7 @@ pub fn build(b: *std.Build) void {
     const freetype_trans: Translator = .init(translate_c, .{
         .c_source_file = b.addWriteFiles().add("freetype.h",
             \\#include <freetype/freetype.h>
+            \\#include <freetype/ftglyph.h>
         ),
         .target = target,
         .optimize = optimize,
@@ -46,15 +47,15 @@ pub fn build(b: *std.Build) void {
     const enable_example = b.option(bool, "example", "Builds the example project") orelse false;
     const log_level = b.option(std.log.Level, "log-level", "Specifies the minimum log level") orelse std.log.Level.warn;
 
-    const system_backend = b.option(SystemBackend, "system-backend", "Backend used for intetacting with the system") orelse .none;
-    const render_backend = b.option(RenderBackend, "render-backend", "Backend used for rendering glyphs") orelse .none;
-    const shaping_backend = b.option(ShapingBackend, "shaping-backend", "Backend used for shaping text") orelse .none;
+    const system_backend = b.option(SystemBackend, "system-backend", "Backend used for system integration") orelse .none;
+    const render_backend = b.option(RenderBackend, "render-backend", "Backend used for glyph rendering") orelse .none;
+    const shape_backend = b.option(ShapeBackend, "shape-backend", "Backend used for text shaping") orelse .none;
 
     const options = b.addOptions();
     options.addOption(std.log.Level, "log_level", log_level);
     options.addOption(SystemBackend, "system_backend", system_backend);
     options.addOption(RenderBackend, "render_backend", render_backend);
-    options.addOption(ShapingBackend, "shaping_backend", shaping_backend);
+    options.addOption(ShapeBackend, "shape_backend", shape_backend);
 
     const mod = b.addModule("zeichen", .{
         .target = target,

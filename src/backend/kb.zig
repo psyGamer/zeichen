@@ -1,11 +1,8 @@
 const std = @import("std");
 const c = @import("kb");
 const Library = @import("../lib.zig");
-const res = @import("../res.zig");
 
-pub const name = "kb_text_shape";
 pub const log_scope = .zeichen_kb;
-
 const log = std.log.scoped(log_scope);
 
 const Backend = @This();
@@ -36,10 +33,11 @@ pub const Font = struct {
 
 allocator_data: *std.mem.Allocator,
 
-pub fn init(options: Library.InitOptions) !Backend {
-    const allocator_data = try options.allocator.create(std.mem.Allocator);
-    allocator_data.* = options.allocator;
+pub fn init(allocator: std.mem.Allocator) !Backend {
+    const allocator_data = try allocator.create(std.mem.Allocator);
+    allocator_data.* = allocator;
 
+    log.info("Initialized kb_text_shape backend", .{});
     return .{ .allocator_data = allocator_data };
 }
 
@@ -47,15 +45,16 @@ pub fn deinit(backend: Backend) void {
     const allocator = backend.allocator_data.*;
 
     allocator.destroy(backend.allocator_data);
+    log.info("Deinitialized kb_text_shape backend", .{});
 }
 
-pub fn shapeTextUtf8(backend: Backend, library: Library, options: Library.ShapeTextOptions) ![]const Library.ShapedGlyph {
+pub fn shapeTextUtf8(backend: *Backend, library: *Library, options: Library.ShapeTextOptions) ![]const Library.ShapedGlyph {
     const context = c.kbts_CreateShapeContext(kbAllocator, backend.allocator_data);
     defer c.kbts_DestroyShapeContext(context);
 
     // Load fonts
     for (options.fonts) |handle| {
-        const font = res.getBackendResource(library, .font, Backend, handle);
+        const font = library.font_pool.getPtr(handle).getShape();
         _ = c.kbts_ShapePushFont(context, @constCast(&font.handle));
     }
 
@@ -73,7 +72,7 @@ pub fn shapeTextUtf8(backend: Backend, library: Library, options: Library.ShapeT
     var run: c.kbts_run = undefined;
     while (c.kbts_ShapeRun(context, &run) != 0) {
         const font, const handle = for (options.fonts) |handle| {
-            const font = res.getBackendResource(library, .font, Backend, handle);
+            const font = library.font_pool.getPtr(handle).getShape();
             if (run.Font == &font.handle) {
                 break .{ font, handle };
             }
@@ -116,8 +115,8 @@ pub fn shapeTextUtf8(backend: Backend, library: Library, options: Library.ShapeT
             try glyphs.append(library.allocator, .{
                 .offset_x = @intFromFloat(mod_x.ipart),
                 .offset_y = @intFromFloat(mod_y.ipart),
-                .subpixel_x = @intFromFloat(mod_x.fpart * Library.ShapedGlyph.subpixel_resolution),
-                .subpixel_y = @intFromFloat(mod_y.fpart * Library.ShapedGlyph.subpixel_resolution),
+                .subpixel_x = @intFromFloat(mod_x.fpart * Library.subpixel_resolution),
+                .subpixel_y = @intFromFloat(mod_y.fpart * Library.subpixel_resolution),
                 .font = handle,
                 .id = glyph.Id,
             });

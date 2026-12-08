@@ -1,6 +1,5 @@
 const std = @import("std");
 const build_options = @import("build-options");
-const res = @import("res.zig");
 
 const Pool = @import("pool.zig").Pool;
 
@@ -14,71 +13,42 @@ const log = std.log.scoped(log_scope);
 
 const Library = @This();
 
-const NullBackend = struct {};
-
 /// Backend which is responsible for interacting with the system.
 const SystemBackend = switch (build_options.system_backend) {
-    .none => NullBackend,
+    .none => void,
 };
+const has_system_backend = SystemBackend != void;
 
 /// Backend which is responsible for rendering glyphs.
 const RenderBackend = switch (build_options.render_backend) {
-    .none => NullBackend,
+    .none => void,
     .freetype => @import("backend/freetype.zig"),
 };
+const has_render_backend = RenderBackend != void;
 
 /// Backend which is responsible for shaping text.
-const ShapingBackend = switch (build_options.shaping_backend) {
-    .none => NullBackend,
+const ShapeBackend = switch (build_options.shape_backend) {
+    .none => void,
     .kb => @import("backend/kb.zig"),
 };
+const has_shape_backend = ShapeBackend != void;
 
-const BackendInfo = struct {
-    type: type,
-    field_name: []const u8,
-    human_name: []const u8,
-};
-
-/// List of all active backends.
-pub const backends: []const BackendInfo = b: {
-    var infos: []const BackendInfo = &.{};
-
-    if (SystemBackend != NullBackend) {
-        const info: BackendInfo = .{ .type = SystemBackend, .field_name = "system", .human_name = "system" };
-        infos = infos ++ .{info};
-    }
-    if (RenderBackend != NullBackend) {
-        const info: BackendInfo = .{ .type = RenderBackend, .field_name = "render", .human_name = "glyph rendering" };
-        infos = infos ++ .{info};
-    }
-    if (ShapingBackend != NullBackend) {
-        const info: BackendInfo = .{ .type = ShapingBackend, .field_name = "shaping", .human_name = "text shaping" };
-        infos = infos ++ .{info};
-    }
-
-    break :b infos;
-};
-
-const BackendData = b: {
-    var field_names: []const []const u8 = &.{};
-    var field_types: []const type = &.{};
-
-    for (backends) |backend| {
-        field_names = field_names ++ .{backend.field_name};
-        field_types = field_types ++ .{backend.type};
-    }
-
-    break :b @Struct(.auto, null, field_names, field_types, &@splat(.{}));
-};
+/// Rendering and shaping are both handles by the same backend.
+const share_render_shape = RenderBackend == ShapeBackend and RenderBackend != void and ShapeBackend != void;
+const RenderShapeBackend = if (share_render_shape) RenderBackend else void;
 
 /// List of all log scopes used by the library
 pub const log_scopes: []const @EnumLiteral() = b: {
     var scopes: []const @EnumLiteral() = &.{log_scope};
 
-    for (backends) |backend| {
-        if (@hasDecl(backend.type, "log_scope")) {
-            scopes = scopes ++ .{backend.type.log_scope};
-        }
+    if (has_system_backend and @hasDecl(SystemBackend, "log_scope")) {
+        scopes = scopes ++ .{SystemBackend.log_scope};
+    }
+    if (has_render_backend and @hasDecl(RenderBackend, "log_scope")) {
+        scopes = scopes ++ .{RenderBackend.log_scope};
+    }
+    if (has_shape_backend and @hasDecl(ShapeBackend, "log_scope")) {
+        scopes = scopes ++ .{ShapeBackend.log_scope};
     }
 
     break :b scopes;
@@ -104,55 +74,110 @@ pub const std_options: std.Options = .{
     },
 };
 
-const BackendFont = res.BackendResource("Font");
+const Backends = if (share_render_shape)
+    struct {
+        system: SystemBackend,
+        render_shape: RenderShapeBackend,
+
+        pub fn init(allocator: std.mem.Allocator) !Backends {
+            var system = if (has_system_backend) try .init(allocator) else {};
+            errdefer if (has_system_backend) system.deinit();
+
+            var render_shape: RenderShapeBackend = .init(allocator);
+            errdefer render_shape.deinit();
+
+            return .{ .system = system, .render_shape = render_shape };
+        }
+        pub fn deinit(backends: *Backends) void {
+            if (has_system_backend) backends.system.deinit();
+            backends.render_shape.deinit();
+        }
+    }
+else
+    struct {
+        system: SystemBackend,
+        render: RenderBackend,
+        shape: ShapeBackend,
+
+        pub fn init(allocator: std.mem.Allocator) !Backends {
+            var system: SystemBackend = if (has_system_backend) try .init(allocator) else {};
+            errdefer if (has_system_backend) system.deinit();
+
+            var render: RenderBackend = if (has_render_backend) try .init(allocator) else {};
+            errdefer if (has_render_backend) render.deinit();
+
+            var shape: ShapeBackend = if (has_shape_backend) try .init(allocator) else {};
+            errdefer if (has_shape_backend) shape.deinit();
+
+            return .{ .system = system, .render = render, .shape = shape };
+        }
+        pub fn deinit(backends: *Backends) void {
+            if (has_system_backend) backends.system.deinit();
+            if (has_render_backend) backends.render.deinit();
+            if (has_shape_backend) backends.shape.deinit();
+        }
+    };
+
+const BackendFont = if (share_render_shape)
+    struct {
+        const RenderShapeFont = if (@hasDecl(RenderShapeBackend, "Font")) RenderShapeBackend.Font else void;
+
+        render_shape: RenderShapeFont,
+
+        pub fn getRender(font: *BackendFont) *RenderShapeFont {
+            return &font.render_shape;
+        }
+        pub fn getShape(font: *BackendFont) *RenderShapeFont {
+            return &font.render_shape;
+        }
+    }
+else
+    struct {
+        const RenderFont = if (@hasDecl(RenderBackend, "Font")) RenderBackend.Font else void;
+        const ShapeFont = if (@hasDecl(ShapeBackend, "Font")) ShapeBackend.Font else void;
+
+        render: RenderFont,
+        shape: ShapeFont,
+
+        pub fn getRender(font: *BackendFont) *RenderFont {
+            return &font.render;
+        }
+        pub fn getShape(font: *BackendFont) *ShapeFont {
+            return &font.shape;
+        }
+    };
+
 const FontPool = Pool(BackendFont);
 pub const FontHandle = FontPool.Handle;
 
 allocator: std.mem.Allocator,
-
-/// Holdes the backend-specific data for all active backends.
-backend_data: BackendData,
-
+backends: Backends,
 font_pool: FontPool,
+
+/// Type used for linearly mapping fraction subpixels
+pub const SubpixelInt = u8;
+pub const subpixel_resolution = std.math.maxInt(SubpixelInt) + 1;
 
 pub const InitOptions = struct {
     /// Allocator used for all allocations within the library.
     /// External dependency libraries might use their own allocator.
     allocator: std.mem.Allocator,
-
-    /// Precision to use for rendering glyphs at subpixel positions.
-    /// Useful when caching glyph textures after rendering them.
-    /// A value of `0` disables any rounding.
-    glyph_subpixel_divisions: u8 = 4,
 };
 
 /// Initializes the library.
 pub fn init(options: InitOptions) !Library {
-    var library: Library = .{
+    const backends: Backends = try .init(options.allocator);
+    errdefer backends.deinit();
+
+    return .{
         .allocator = options.allocator,
-        .backend_data = undefined,
+        .backends = backends,
         .font_pool = .empty,
     };
-
-    inline for (backends) |backend| {
-        if (@hasDecl(backend.type, "init")) {
-            @field(library.backend_data, backend.field_name) = try .init(options);
-            log.info("Initialized {s} {s}", .{ backend.type.name, backend.human_name });
-        } else {
-            @field(library.backend_data, backend.field_name) = {};
-        }
-    }
-
-    return library;
 }
 /// Deinitializes the library.
 pub fn deinit(library: *Library) void {
-    inline for (backends) |backend| {
-        if (@hasDecl(backend.type, "deinit")) {
-            @field(library.backend_data, backend.field_name).deinit();
-            log.info("Deinitialized {s} {s}", .{ backend.type.name, backend.human_name });
-        }
-    }
+    library.backends.deinit();
 
     var font_iter = library.font_pool.handleIterator();
     while (font_iter.next()) |font| {
@@ -166,56 +191,131 @@ pub fn deinit(library: *Library) void {
 /// Loads the font from the binary data.
 /// Supported font formats depend on the backing libraries.
 pub fn loadFontFromData(library: *Library, data: []const u8) !FontHandle {
-    var font: BackendFont = undefined;
+    const backend_font: BackendFont = get_font: {
+        if (share_render_shape) {
+            var render_shape_font: RenderShapeBackend.Font = try .initFromData(library.backends.render_shape, data);
+            errdefer render_shape_font.deinit(library.backends.render_shape);
 
-    inline for (@typeInfo(BackendFont).@"struct".field_names) |field_name| {
-        @field(font, field_name) = try .initFromData(@field(library.backend_data, field_name), data);
-    }
+            break :get_font .{
+                .render_shape = render_shape_font,
+            };
+        } else {
+            var render_font: RenderBackend.Font = if (has_render_backend) try .initFromData(library.backends.render, data) else {};
+            errdefer if (has_render_backend) render_font.deinit(library.backends.render);
 
-    return try library.font_pool.allocate(library.allocator, font);
+            var shape_font: ShapeBackend.Font = if (has_shape_backend) try .initFromData(library.backends.shape, data) else {};
+            errdefer if (has_shape_backend) shape_font.deinit(library.backends.shape);
+
+            break :get_font .{
+                .render = render_font,
+                .shape = shape_font,
+            };
+        }
+    };
+
+    return try library.font_pool.allocate(library.allocator, backend_font);
 }
 
 /// Unloads a previously loaded font.
 pub fn unloadFont(library: *Library, handle: FontHandle) void {
-    var font = library.font_pool.get(handle);
+    const backend_font = library.font_pool.getPtr(handle);
 
-    inline for (@typeInfo(BackendFont).@"struct".field_names) |field_name| {
-        @field(font, field_name).deinit(@field(library.backend_data, field_name));
+    if (share_render_shape) {
+        backend_font.render_shape.deinit(library.backends.render_shape);
+    } else {
+        backend_font.render.deinit(library.backends.render);
+        backend_font.shape.deinit(library.backends.shape);
     }
 
     library.font_pool.free(handle);
 }
 
-// pub const GlyphOptions = struct {
-//     /// The ID for the glyph inside the provided font,
-//     id: u32,
+pub const GlyphOptions = struct {
+    /// The ID of the glyph within the font.
+    id: u32,
+    /// The font which this glyph is using.
+    font: FontHandle,
+    /// The font size for the glyph.
+    size: FontSize,
 
-//     /// The font whic this glyph belongs to.
-//     font: FontHandle,
+    /// X subpixel-position, mapped linearly to a range from 0 to 1.
+    subpixel_x: SubpixelInt,
+    /// Y subpixel-position, mapped linearly to a range from 0 to 1.
+    subpixel_y: SubpixelInt,
 
-//     /// Fractional X subpixel-position from 0 to 1.
-//     subpixel_x: f32,
-//     /// Fractional Y subpixel-position from 0 to 1.
-//     subpixel_y: f32,
-// };
+    /// Controls if the glyph is hinted before rendering.
+    hinting: bool = true,
 
-// /// Loads the given glyph from the font.
-// /// Metadata will be cached until the font is unloaded.
-// /// `unloadGlyph` should be called once the applicated has stored the rendered texture.
-// pub fn loadGlyph(library: *Library, options: GlyphOptions) void {
-//     if (!@hasDecl(RenderBackend, "loadGlyph")) {
-//         return error.NotSupportedByBackend;
-//     }
-//     _ = options; // autofix
-//     _ = library; // autofix
-// }
+    /// Determines how this glyph will be rendered
+    render_mode: enum {
+        /// Monochrome black/white pixels.
+        monochrome,
+        /// Grayscale pixels.
+        grayscale,
+        /// Colored pixels. Required primarily for emoticons.
+        color,
+        /// Grayscale pixels.
+        /// Assumes a horizontal RGB subpixel-layout.
+        /// Resulting texture has 3-times the regular width, unless `output_format` specifies otherwise.
+        horizontal_subpixel,
+        /// Grayscale pixels.
+        /// Assumes a vertical RGB subpixel-layout.
+        /// Resulting texture has 3-times the regular height, unless `output_format` specifies otherwise.
+        vertical_subpixel,
+    } = .grayscale,
 
-// pub fn unloadGlyph(library: *Library) void {
-//     if (!@hasDecl(RenderBackend, "unloadGlyph")) {
-//         return error.NotSupportedByBackend;
-//     }
-//     _ = library; // autofix
-// }
+    /// Determines how the resulting byte-buffer will be layed out.
+    output_format: enum {
+        /// Monochromatic bitmap with 8 pixels per byte, with the left-most pixel being the MSB.
+        /// Stride per row is always `@divCeil(width, 8)` bytes.
+        monochrome_1bpp,
+        /// Grayscale bitmap with 1 pixel per byte.
+        /// Stride per row is always `width` bytes.
+        grayscale_8bpp,
+        /// RGB bitmap with 3 bytes per pixel.
+        /// When `render_mode` is `.monochrome` or `.grayscale` or `.vertical_subpixel`, all 3 channels will contain the same value.
+        /// When `render_mode` is `.horizontal_subpixel`, the 3 channels represent the 3 subpixel values
+        /// Stride per row is always `width * 3` bytes.
+        rgb_24bpp,
+        /// RGBA bitmap with 4 bytes per pixel.
+        /// When `render_mode` is `.monochrome` or `.grayscale` or `.vertical_subpixel`, all 3 channels will contain the same value.
+        /// When `render_mode` is `.horizontal_subpixel`, the 3 channels represent the 3 subpixel values
+        /// Stride per row is always `width * 4` bytes.
+        rgba_32bpp,
+    } = .rgb_24bpp,
+};
+
+pub const GlyphTexture = struct {
+    /// Width of the texture.
+    width: u32,
+    /// Height of the texture.
+    height: u32,
+
+    /// Data describing the texture, with the binary format depending on the `output_format`.
+    /// The pixels are layed out into `height` rows, with the stride depending on the `output_format`.
+    /// Each pixel represents a coverage value from 0% to 100%,
+    /// meaning the application must transform the value into sRGB color space.
+    data: []const u8,
+};
+
+/// Renders the given glyph to a buffer.
+/// The format of the output is based on the `.render_mode` option.
+/// Must be freed with `freeGlyphTexture`.
+pub fn renderGlyphTexture(library: *Library, options: GlyphOptions) !GlyphTexture {
+    if (!@hasDecl(RenderBackend, "renderGlyph")) {
+        return error.NotSupportedByBackend;
+    }
+
+    return library.getRenderBackend().renderGlyph(library, options);
+}
+
+pub fn freeGlyphTexture(library: *Library, texture: GlyphTexture) void {
+    if (!@hasDecl(RenderBackend, "freeGlyph")) {
+        return error.NotSupportedByBackend;
+    }
+
+    return library.getRenderBackend().freeGlyph(library, texture);
+}
 
 pub const Orientation = enum(u8) {
     horizontal,
@@ -223,7 +323,10 @@ pub const Orientation = enum(u8) {
 };
 
 pub const ShapedGlyph = extern struct {
-    pub const subpixel_resolution = std.math.maxInt(u8) + 1;
+    /// The ID of the glyph within the font.
+    id: u32,
+    /// The font which this glyph is using.
+    font: FontHandle,
 
     /// X offset of the glyph from the top-left corner.
     offset_x: u16,
@@ -231,14 +334,9 @@ pub const ShapedGlyph = extern struct {
     offset_y: u16,
 
     /// X subpixel-position, mapped linearly to a range from 0 to 1.
-    subpixel_x: u8,
+    subpixel_x: SubpixelInt,
     /// Y subpixel-position, mapped linearly to a range from 0 to 1.
-    subpixel_y: u8,
-
-    /// The font which this glyph is using.
-    font: FontHandle,
-    /// The ID of the glyph within the font.
-    id: u32,
+    subpixel_y: SubpixelInt,
 };
 
 pub const FontSize = union(enum) {
@@ -267,10 +365,10 @@ pub const FontSize = union(enum) {
 };
 
 pub const ShapeTextOptions = struct {
-    /// The UTF8 text which should be shaped.
+    /// The UTF-8 encoded text, which should be shaped.
     text: []const u8,
 
-    /// The size of the text.
+    /// The font size for the text.
     size: FontSize,
 
     /// The fonts which should be used, ordered from fallback to preferred.
@@ -285,10 +383,26 @@ pub const ShapeTextOptions = struct {
 };
 
 /// Shapes the given text with the provided options and provides a list of glyph positions.
-pub fn shapeTextUtf8(library: Library, options: ShapeTextOptions) ![]const ShapedGlyph {
-    if (!@hasDecl(ShapingBackend, "shapeTextUtf8")) {
+pub fn shapeTextUtf8(library: *Library, options: ShapeTextOptions) ![]const ShapedGlyph {
+    if (!@hasDecl(ShapeBackend, "shapeTextUtf8")) {
         return error.NotSupportedByBackend;
     }
 
-    return library.backend_data.shaping.shapeTextUtf8(library, options);
+    return library.getShapeBackend().shapeTextUtf8(library, options);
+}
+
+fn getSystemBackend(library: *Library) *SystemBackend {
+    return &library.backends.system;
+}
+fn getRenderBackend(library: *Library) *RenderBackend {
+    return if (share_render_shape)
+        &library.backends.render_shape
+    else
+        &library.backends.render;
+}
+fn getShapeBackend(library: *Library) *ShapeBackend {
+    return if (share_render_shape)
+        &library.backends.render_shape
+    else
+        &library.backends.shape;
 }

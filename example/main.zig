@@ -17,15 +17,26 @@ pub fn main(init: std.process.Init) !void {
     const font = try zeichen.loadFontFromData(font_data);
     defer zeichen.unloadFont(font);
 
+    const size: Zeichen.FontSize = .{ .points = 12.0 };
     const glyphs = try zeichen.shapeTextUtf8(.{
         .text = "Hallo Welt",
-        .size = .{ .points = 12.0 },
+        .size = size,
         .fonts = &.{font},
     });
     defer init.gpa.free(glyphs);
 
     for (glyphs) |glyph| {
         std.log.debug("- {}", .{glyph});
+        const texture = try zeichen.renderGlyphTexture(.{
+            .id = glyph.id,
+            .font = glyph.font,
+            .size = size,
+
+            .subpixel_x = glyph.subpixel_x,
+            .subpixel_y = glyph.subpixel_y,
+        });
+        defer zeichen.freeGlyphTexture(texture);
+        std.log.info("- {}", .{texture});
     }
 
     std.log.info("Hello from example", .{});
