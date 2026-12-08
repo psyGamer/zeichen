@@ -2,17 +2,18 @@ const std = @import("std");
 const c = @import("freetype");
 const Library = @import("../lib.zig");
 
-pub const name = "FreeType";
 pub const log_scope = .zeichen_freetype;
+pub const backend_error = error.FreeType;
 
 const log = std.log.scoped(log_scope);
 
 const Backend = @This();
+const Error = Library.Error || error{FreeType};
 
 pub const Font = struct {
     handle: c.FT_Face,
 
-    pub fn initFromData(backend: Backend, data: []const u8) !Font {
+    pub fn initFromData(backend: Backend, data: []const u8) Error!Font {
         var handle: c.FT_Face = undefined;
         // TODO: Support face indices
         try check(c.FT_New_Memory_Face(backend.library, data.ptr, @intCast(data.len), 0, &handle), "create face from memory");
@@ -23,16 +24,11 @@ pub const Font = struct {
     pub fn deinit(font: *Font, _: Backend) void {
         check(c.FT_Done_Face(font.handle), "destroy face") catch {};
     }
-
-    pub fn loadGlyph(font: *Font, options: Library.GlyphOptions) void {
-        _ = options; // autofix
-        _ = font; // autofix
-    }
 };
 
 library: c.FT_Library,
 
-pub fn init(_: std.mem.Allocator) !Backend {
+pub fn init(_: std.mem.Allocator) Error!Backend {
     var library: c.FT_Library = undefined;
     try check(c.FT_Init_FreeType(&library), "initialize library");
 
@@ -47,11 +43,11 @@ pub fn deinit(backend: *Backend) void {
     log.info("Deinitialized FreeType backend", .{});
 }
 
-pub fn renderGlyph(_: Backend, library: *Library, options: Library.GlyphOptions) !Library.GlyphTexture {
-    const font = library.font_pool.getPtr(options.font).getRender();
+pub fn renderGlyph(_: Backend, library: *Library, options: Library.GlyphOptions) Error!Library.GlyphTexture {
+    const font = library.getBackendFont(options.font, Backend);
 
     const unit_size = 1 << 6;
-    const point_size_fixed: c.FT_F26Dot6 = @intFromFloat(options.size.asPoints() * unit_size);
+    const point_size_fixed: c.FT_F26Dot6 = @intFromFloat(options.size_pt * unit_size);
     try check(c.FT_Set_Char_Size(font.handle, point_size_fixed, point_size_fixed, 0, 0), "apply font size");
 
     var load_flags: c.FT_Int32 = c.FT_LOAD_DEFAULT | c.FT_LOAD_RENDER;
@@ -98,7 +94,7 @@ pub fn renderGlyph(_: Backend, library: *Library, options: Library.GlyphOptions)
     const bitmap = bitmap_glyph.*.bitmap;
 
     if (bitmap.buffer == null) {
-        return .{ .width = 0, .height = 0, .data = &.{} };
+        return .{ .width = 0, .height = 0, .data = undefined, .data_len = 0 };
     }
 
     switch (options.output_format) {
@@ -150,7 +146,7 @@ pub fn renderGlyph(_: Backend, library: *Library, options: Library.GlyphOptions)
                 dst += stride;
             }
 
-            return .{ .width = width, .height = height, .data = data };
+            return .{ .width = width, .height = height, .data = data.ptr, .data_len = data.len };
         },
         .grayscale_8bpp => {
             const width = bitmap.width;
@@ -200,7 +196,7 @@ pub fn renderGlyph(_: Backend, library: *Library, options: Library.GlyphOptions)
                 dst += stride;
             }
 
-            return .{ .width = width, .height = height, .data = data };
+            return .{ .width = width, .height = height, .data = data.ptr, .data_len = data.len };
         },
         .rgb_24bpp => {
             const width = if (bitmap.pixel_mode == c.FT_PIXEL_MODE_LCD)
@@ -258,7 +254,7 @@ pub fn renderGlyph(_: Backend, library: *Library, options: Library.GlyphOptions)
                 dst += stride;
             }
 
-            return .{ .width = width, .height = height, .data = data };
+            return .{ .width = width, .height = height, .data = data.ptr, .data_len = data.len };
         },
         .rgba_32bpp => {
             const width = if (bitmap.pixel_mode == c.FT_PIXEL_MODE_LCD)
@@ -319,13 +315,13 @@ pub fn renderGlyph(_: Backend, library: *Library, options: Library.GlyphOptions)
                 dst += stride;
             }
 
-            return .{ .width = width, .height = height, .data = data };
+            return .{ .width = width, .height = height, .data = data.ptr, .data_len = data.len };
         },
     }
 }
 
-pub fn freeGlyph(_: Backend, library: *Library, glyph: Library.GlyphTexture) void {
-    library.allocator.free(glyph.data);
+pub fn freeGlyph(_: Backend, library: *Library, texture: Library.GlyphTexture) void {
+    library.allocator.free(texture.data[0..texture.data_len]);
 }
 
 fn srgbToLuma(r: f32, g: f32, b: f32) f32 {
@@ -340,5 +336,5 @@ inline fn check(err: c.FT_Error, desc: []const u8) !void {
     }
 
     log.err("Failed to {s}: {s}", .{ desc, std.mem.span(c.FT_Error_String(err)) });
-    return error.FreeTypeBackend;
+    return backend_error;
 }

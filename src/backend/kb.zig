@@ -3,21 +3,24 @@ const c = @import("kb");
 const Library = @import("../lib.zig");
 
 pub const log_scope = .zeichen_kb;
+pub const backend_error = error.KbTextShape;
+
 const log = std.log.scoped(log_scope);
 
 const Backend = @This();
+const Error = Library.Error || error{KbTextShape};
 
 pub const Font = struct {
     handle: c.kbts_font,
     info: c.kbts_font_info2_2,
 
-    pub fn initFromData(backend: Backend, data: []const u8) !Font {
+    pub fn initFromData(backend: Backend, data: []const u8) Error!Font {
         var font: Font = undefined;
 
         // TODO: Support face indices
         font.handle = c.kbts_FontFromMemory(@constCast(data.ptr), @intCast(data.len), 0, kbAllocator, backend.allocator_data);
         if (c.kbts_FontIsValid(&font.handle) == 0) {
-            try checkLoadFont(font.handle.Error);
+            return error.InvalidFont;
         }
 
         font.info.Base.Size = @sizeOf(c.kbts_font_info2_2);
@@ -33,7 +36,7 @@ pub const Font = struct {
 
 allocator_data: *std.mem.Allocator,
 
-pub fn init(allocator: std.mem.Allocator) !Backend {
+pub fn init(allocator: std.mem.Allocator) Error!Backend {
     const allocator_data = try allocator.create(std.mem.Allocator);
     allocator_data.* = allocator;
 
@@ -48,13 +51,13 @@ pub fn deinit(backend: Backend) void {
     log.info("Deinitialized kb_text_shape backend", .{});
 }
 
-pub fn shapeTextUtf8(backend: *Backend, library: *Library, options: Library.ShapeTextOptions) ![]const Library.ShapedGlyph {
+pub fn shapeTextUtf8(backend: *Backend, library: *Library, options: Library.ShapeTextOptions) Error![]const Library.ShapedGlyph {
     const context = c.kbts_CreateShapeContext(kbAllocator, backend.allocator_data);
     defer c.kbts_DestroyShapeContext(context);
 
     // Load fonts
     for (options.fonts) |handle| {
-        const font = library.font_pool.getPtr(handle).getShape();
+        const font = library.getBackendFont(handle, Backend);
         _ = c.kbts_ShapePushFont(context, @constCast(&font.handle));
     }
 
@@ -72,14 +75,14 @@ pub fn shapeTextUtf8(backend: *Backend, library: *Library, options: Library.Shap
     var run: c.kbts_run = undefined;
     while (c.kbts_ShapeRun(context, &run) != 0) {
         const font, const handle = for (options.fonts) |handle| {
-            const font = library.font_pool.getPtr(handle).getShape();
+            const font = library.getBackendFont(handle, Backend);
             if (run.Font == &font.handle) {
                 break .{ font, handle };
             }
         } else continue;
 
         const line_height = font.info.Ascent - font.info.Descent + font.info.LineGap;
-        const scale = options.size.asPoints() / @as(f32, @floatFromInt(font.info.UnitsPerEm));
+        const scale = options.size_pt / @as(f32, @floatFromInt(font.info.UnitsPerEm));
 
         if (first_run) {
             // Adjust starting position
@@ -128,6 +131,10 @@ pub fn shapeTextUtf8(backend: *Backend, library: *Library, options: Library.Shap
     return glyphs.toOwnedSlice(library.allocator);
 }
 
+pub fn freeShape(_: *Backend, library: *Library, glyphs: []const Library.ShapedGlyph) void {
+    library.allocator.free(glyphs);
+}
+
 fn kbAllocator(userdata: ?*anyopaque, operation: ?*c.kbts_allocator_op) callconv(.c) void {
     const allocator: *std.mem.Allocator = @ptrCast(@alignCast(userdata));
     const op = operation orelse return;
@@ -155,19 +162,4 @@ fn kbAllocator(userdata: ?*anyopaque, operation: ?*c.kbts_allocator_op) callconv
         },
         else => {},
     }
-}
-
-inline fn checkLoadFont(err: c.kbts_load_font_error) !void {
-    if (err == c.KBTS_LOAD_FONT_ERROR_NONE) {
-        @branchHint(.likely);
-        return;
-    }
-
-    return switch (err) {
-        c.KBTS_LOAD_FONT_ERROR_INVALID_FONT => error.InvalidFont,
-        c.KBTS_LOAD_FONT_ERROR_OUT_OF_MEMORY => error.OutOfMemory,
-        c.KBTS_LOAD_FONT_ERROR_COULD_NOT_OPEN_FILE => error.OpenFile,
-        c.KBTS_LOAD_FONT_ERROR_READ_ERROR => error.ReadError,
-        else => error.KbBackend,
-    };
 }

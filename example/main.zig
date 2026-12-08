@@ -6,36 +6,34 @@ pub const std_options: std.Options = .{
 };
 
 pub fn main(init: std.process.Init) !void {
-    var zeichen: Zeichen = try .init(.{
-        .allocator = init.gpa,
-    });
+    var zeichen: Zeichen = try .init(init.gpa);
     defer zeichen.deinit();
 
     const font_data = try std.Io.Dir.cwd().readFileAlloc(init.io, "/usr/share/fonts/TTF/JetBrainsMonoNL-Regular.ttf", init.gpa, .unlimited);
     defer init.gpa.free(font_data);
 
-    const font = try zeichen.loadFontFromData(font_data);
+    const font = try zeichen.loadFont(.{ .data = font_data });
     defer zeichen.unloadFont(font);
 
-    const size: Zeichen.FontSize = .{ .points = 12.0 };
+    const size = 12.0;
     const glyphs = try zeichen.shapeTextUtf8(.{
         .text = "Hallo Welt",
-        .size = size,
+        .size_pt = size,
         .fonts = &.{font},
     });
-    defer init.gpa.free(glyphs);
+    defer zeichen.freeShape(glyphs);
 
     for (glyphs) |glyph| {
         std.log.debug("- {}", .{glyph});
-        const texture = try zeichen.renderGlyphTexture(.{
+        const texture = try zeichen.renderGlyph(.{
             .id = glyph.id,
             .font = glyph.font,
-            .size = size,
+            .size_pt = size,
 
             .subpixel_x = glyph.subpixel_x,
             .subpixel_y = glyph.subpixel_y,
         });
-        defer zeichen.freeGlyphTexture(texture);
+        defer zeichen.freeGlyph(texture);
         std.log.info("- {}", .{texture});
     }
 
