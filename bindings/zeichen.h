@@ -15,10 +15,15 @@ typedef uint32_t zeichen_Font;
 typedef enum zeichen_Result {
     ZEICHEN_RESULT_OK = 0,
 
+    /// The system wasn't able to provide the requested memory.
     ZEICHEN_RESULT_OUT_OF_MEMORY = 1,
+    /// A backend library failed to initialize.
     ZEICHEN_RESULT_INITIALIZE_BACKEND = 2,
+    /// The provided font could not be properly loaded/parsed.
     ZEICHEN_RESULT_INVALID_FONT = 3,
+    /// The requested glyph could not be rendered onto a texture.
     ZEICHEN_RESULT_RENDER_GLYPH = 4,
+    /// The requested text could not be shaped into glyphs.
     ZEICHEN_RESULT_SHAPE_TEXT = 5
 } zeichen_Result;
 
@@ -125,13 +130,14 @@ typedef struct zeichen_GlyphTexture {
     /// Height of the texture.
     uint32_t height;
 
-    /// Data describing the texture, with the binary format depending on the output_format.
-    /// The pixels are laid out into height rows, with the stride depending on the output_format.
+    /// Data describing the texture, with the binary format depending on the `output_format`.
+    /// The pixels are laid out into height rows, with the stride depending on the `output_format`.
     ///
     /// Each pixel represents a coverage value from 0% to 100%,
     /// meaning the application must transform the value into sRGB color space.
     const uint8_t *data;
 
+    /// Length of the texture data.
     size_t data_len;
 } zeichen_GlyphTexture;
 
@@ -179,6 +185,7 @@ typedef struct zeichen_ShapedGlyph {
 typedef struct zeichen_ShapeTextOptions {
     /// The UTF-8 encoded text, which should be shaped.
     const uint8_t *text;
+    /// Length of the text.
     size_t text_len;
 
     /// The font size for the text, in points.
@@ -186,6 +193,7 @@ typedef struct zeichen_ShapeTextOptions {
 
     /// The fonts which should be used, ordered from fallback to preferred.
     const zeichen_Font *fonts;
+    /// Number of fonts.
     size_t font_count;
 
     /// Maximum line length for the layed out text, before wrapping to the next line.
@@ -207,7 +215,7 @@ zeichen_Result zeichen_shape_text_utf8(
 /// Frees previously shaped glyphs.
 void zeichen_free_shape(
     zeichen_Library library,
-    const zeichen_ShapedGlyph *glyhs,
+    const zeichen_ShapedGlyph *glyphs,
     size_t count
 );
 
