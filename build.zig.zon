@@ -12,12 +12,18 @@
     .minimum_zig_version = "0.17.1",
     .dependencies = .{
         .translate_c = .{
-            .url = "git+https://codeberg.org/ziglang/translate-c?ref=zig-0.17.x#cfac21f3199b2b02ce3fd7db652aa456421fe4ab",
+            .url = "git+https://codeberg.org/ziglang/translate-c.git?ref=zig-0.17.x#cfac21f3199b2b02ce3fd7db652aa456421fe4ab",
             .hash = "translate_c-2.0.2-Q_BUWvBNBwDnyehSiuAJmdFcMYHYGA-Jc3KiYdrV2Dqx",
+        },
+        .freetype = .{
+            .url = "git+https://github.com/techatrix/allyourcodebase-freetype.git?ref=rewrite#e4db59788d7c0d4ebe3ec565f1171fe4187ed2dc",
+            .hash = "freetype-2.14.3-C3-WdXlSAABKpe7TVC6PipxVbsJGknpEscyPgxukLP76",
+            .lazy = true,
         },
         .kb = .{
             .url = "git+https://github.com/JimmyLefevre/kb.git#0432c21056f56b14100ef9dfea96e4c66ed17085",
             .hash = "N-V-__8AALqjHQCiQE78M1bIx52gy-wz2TENMNQ1hGI2DrFt",
+            .lazy = true,
         },
     },
 }
