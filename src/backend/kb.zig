@@ -14,11 +14,11 @@ pub const Font = struct {
     handle: c.kbts_font,
     info: c.kbts_font_info2_2,
 
-    pub fn initFromData(backend: Backend, data: []const u8) Error!Font {
+    pub fn initFromData(_: Backend, library: *Library, data: []const u8) Error!Font {
         var font: Font = undefined;
 
         // TODO: Support face indices
-        font.handle = c.kbts_FontFromMemory(@constCast(data.ptr), @intCast(data.len), 0, kbAllocator, backend.allocator_data);
+        font.handle = c.kbts_FontFromMemory(@constCast(data.ptr), @intCast(data.len), 0, null, library);
         if (c.kbts_FontIsValid(&font.handle) == 0) {
             return error.InvalidFont;
         }
@@ -34,98 +34,135 @@ pub const Font = struct {
     }
 };
 
-allocator_data: *std.mem.Allocator,
-
-pub fn init(allocator: std.mem.Allocator) Error!Backend {
-    const allocator_data = try allocator.create(std.mem.Allocator);
-    allocator_data.* = allocator;
-
+pub fn init(_: std.mem.Allocator) Error!Backend {
     log.info("Initialized kb_text_shape backend", .{});
-    return .{ .allocator_data = allocator_data };
+    return .{};
 }
 
-pub fn deinit(backend: Backend) void {
-    const allocator = backend.allocator_data.*;
-
-    allocator.destroy(backend.allocator_data);
+pub fn deinit(_: Backend) void {
     log.info("Deinitialized kb_text_shape backend", .{});
 }
 
-pub fn shapeTextUtf8(backend: *Backend, library: *Library, options: Library.ShapeTextOptions) Error![]const Library.ShapedGlyph {
-    const context = c.kbts_CreateShapeContext(kbAllocator, backend.allocator_data);
+pub fn shapeTextUtf8(_: *Backend, library: *Library, options: Library.ShapeTextOptions) Error![]const Library.ShapedGlyph {
+    const context = c.kbts_CreateShapeContext(null, library);
     defer c.kbts_DestroyShapeContext(context);
-
-    // Load fonts
-    for (options.fonts) |handle| {
-        const font = library.getBackendFont(handle, Backend);
-        _ = c.kbts_ShapePushFont(context, @constCast(&font.handle));
-    }
-
-    c.kbts_ShapeBegin(context, c.KBTS_DIRECTION_DONT_KNOW, c.KBTS_LANGUAGE_DONT_KNOW);
-    c.kbts_ShapeUtf8(context, options.text.ptr, @intCast(options.text.len), c.KBTS_USER_ID_GENERATION_MODE_CODEPOINT_INDEX);
-    c.kbts_ShapeEnd(context);
 
     var glyphs: std.ArrayList(Library.ShapedGlyph) = .empty;
     defer glyphs.deinit(library.allocator);
 
-    var curr_x: f32 = 0.0;
-    var curr_y: f32 = 0.0;
-    var first_run = true;
+    var lines: std.ArrayList(struct {
+        start_idx: u32,
+        end_idx: u32,
 
-    var run: c.kbts_run = undefined;
-    while (c.kbts_ShapeRun(context, &run) != 0) {
-        const font, const handle = for (options.fonts) |handle| {
+        ascent: f32,
+        descent_gap: f32,
+    }) = .empty;
+    defer lines.deinit(library.allocator);
+
+    var curr_distance: f32 = 0.0;
+    var line_start_idx: usize = 0;
+    var max_line_ascent: f32 = 0.0;
+    var max_line_descent_gap: f32 = 0.0;
+
+    for (options.segments) |segment| {
+        // Load fonts
+        for (segment.fonts) |handle| {
             const font = library.getBackendFont(handle, Backend);
-            if (run.Font == &font.handle) {
-                break .{ font, handle };
+            _ = c.kbts_ShapePushFont(context, @constCast(&font.handle));
+        }
+        defer for (segment.fonts) |_| {
+            _ = c.kbts_ShapePopFont(context);
+        };
+
+        c.kbts_ShapeBegin(context, c.KBTS_DIRECTION_DONT_KNOW, c.KBTS_LANGUAGE_DONT_KNOW);
+        c.kbts_ShapeUtf8(context, segment.text.ptr, @intCast(segment.text.len), c.KBTS_USER_ID_GENERATION_MODE_CODEPOINT_INDEX);
+        c.kbts_ShapeEnd(context);
+
+        var run: c.kbts_run = undefined;
+        while (c.kbts_ShapeRun(context, &run) != 0) {
+            const font: *Font, const handle = for (segment.fonts) |handle| {
+                const font = library.getBackendFont(handle, Backend);
+                if (run.Font == &font.handle) {
+                    break .{ font, handle };
+                }
+            } else continue;
+
+            const scale = segment.size_pt / @as(f32, @floatFromInt(font.info.UnitsPerEm));
+            const ascent = font.info.Ascent * scale;
+            const descent_gap = (font.info.LineGap - font.info.Descent) * scale;
+
+            if ((run.Flags & c.KBTS_BREAK_FLAG_LINE_HARD) != 0) {
+                try lines.append(library.allocator, .{
+                    .start_idx = @intCast(line_start_idx),
+                    .end_idx = @intCast(glyphs.items.len),
+                    .ascent = max_line_ascent,
+                    .descent_gap = max_line_descent_gap,
+                });
+
+                curr_distance = 0.0;
+                line_start_idx = glyphs.items.len;
+                max_line_ascent = 0.0;
+                max_line_descent_gap = 0.0;
             }
-        } else continue;
 
-        const line_height = font.info.Ascent - font.info.Descent + font.info.LineGap;
-        const scale = options.size_pt / @as(f32, @floatFromInt(font.info.UnitsPerEm));
+            var opt_glyph: ?*c.kbts_glyph = null;
+            while (c.kbts_GlyphIteratorNext(&run.Glyphs, &opt_glyph) != 0) {
+                const glyph = opt_glyph orelse continue;
+                if (glyph.Codepoint == '\n') {
+                    // Avoid rendering newline
+                    continue;
+                }
 
-        if (first_run) {
-            // Adjust starting position
-            curr_y = font.info.Ascent * scale;
-            first_run = false;
+                // TODO: Support vertical text
+                const advance = @as(f32, @floatFromInt(glyph.AdvanceX)) * scale;
+                const next_x = curr_distance + advance;
+                // TODO: Use a soft line break
+                if (next_x > options.max_line_length) {
+                    try lines.append(library.allocator, .{
+                        .start_idx = @intCast(line_start_idx),
+                        .end_idx = @intCast(glyphs.items.len),
+                        .ascent = max_line_ascent,
+                        .descent_gap = max_line_descent_gap,
+                    });
+
+                    curr_distance = 0.0;
+                    line_start_idx = glyphs.items.len;
+                    max_line_ascent = 0.0;
+                    max_line_descent_gap = 0.0;
+                }
+
+                try glyphs.append(library.allocator, .{
+                    .id = glyph.Id,
+                    .font = handle,
+                    .size_pt = segment.size_pt,
+                    .position_x = curr_distance + @as(f32, @floatFromInt(glyph.OffsetX)) * scale,
+                    .position_y = @as(f32, @floatFromInt(glyph.OffsetY)) * scale,
+                });
+
+                curr_distance += advance;
+                max_line_ascent = @max(max_line_ascent, ascent);
+                max_line_descent_gap = @max(max_line_descent_gap, descent_gap);
+            }
+        }
+    }
+
+    try lines.append(library.allocator, .{
+        .start_idx = @intCast(line_start_idx),
+        .end_idx = @intCast(glyphs.items.len),
+        .ascent = max_line_ascent,
+        .descent_gap = max_line_descent_gap,
+    });
+
+    var curr_line: f32 = 0.0;
+    const line_spacing: f32 = 1.0; // TODO: Configure
+    for (lines.items) |line| {
+        curr_line += line.ascent * line_spacing;
+
+        for (glyphs.items[line.start_idx..line.end_idx]) |*glyph| {
+            glyph.position_y += curr_line;
         }
 
-        if ((run.Flags & c.KBTS_BREAK_FLAG_LINE_HARD) != 0) {
-            curr_x = 0.0;
-            curr_y += line_height * scale;
-        }
-
-        var opt_glyph: ?*c.kbts_glyph = null;
-        while (c.kbts_GlyphIteratorNext(&run.Glyphs, &opt_glyph) != 0) {
-            const glyph = opt_glyph orelse continue;
-
-            if (glyph.Codepoint == '\n') {
-                // Avoid rendering newline
-                continue;
-            }
-
-            // TODO: Support vertical text
-            const advance = @as(f32, @floatFromInt(glyph.AdvanceX)) * scale;
-            const next_x = curr_x + advance;
-            // TODO: Use a soft line break
-            if (next_x > options.max_line_length) {
-                curr_x = 0.0;
-                curr_y += line_height * scale;
-            }
-
-            const mod_x = std.math.modf(curr_x + @as(f32, @floatFromInt(glyph.OffsetX)) * scale);
-            const mod_y = std.math.modf(curr_y + @as(f32, @floatFromInt(glyph.OffsetY)) * scale);
-            try glyphs.append(library.allocator, .{
-                .position_x = @intFromFloat(mod_x.ipart),
-                .position_y = @intFromFloat(mod_y.ipart),
-                .subpixel_x = @intFromFloat(mod_x.fpart * Library.subpixel_resolution),
-                .subpixel_y = @intFromFloat(mod_y.fpart * Library.subpixel_resolution),
-                .font = handle,
-                .id = glyph.Id,
-            });
-
-            curr_x += advance;
-        }
+        curr_line += line.descent_gap * line_spacing;
     }
 
     return glyphs.toOwnedSlice(library.allocator);
@@ -133,33 +170,4 @@ pub fn shapeTextUtf8(backend: *Backend, library: *Library, options: Library.Shap
 
 pub fn freeShape(_: *Backend, library: *Library, glyphs: []const Library.ShapedGlyph) void {
     library.allocator.free(glyphs);
-}
-
-fn kbAllocator(userdata: ?*anyopaque, operation: ?*c.kbts_allocator_op) callconv(.c) void {
-    const allocator: *std.mem.Allocator = @ptrCast(@alignCast(userdata));
-    const op = operation orelse return;
-
-    // Since the free operation does not provide a size, we have to store it inside the allocation
-    const SizeInt = usize;
-    switch (op.Kind) {
-        c.KBTS_ALLOCATOR_OP_KIND_ALLOCATE => {
-            const alloc_size = @sizeOf(SizeInt) + op.unnamed_0.Allocate.Size;
-            if (allocator.alloc(u8, alloc_size)) |mem| {
-                const size: *align(@alignOf(u8)) SizeInt = @ptrCast(mem.ptr);
-                size.* = alloc_size;
-                op.unnamed_0.Allocate.Pointer = mem.ptr + @sizeOf(SizeInt);
-            } else |_| {
-                op.unnamed_0.Allocate.Pointer = null;
-            }
-        },
-        c.KBTS_ALLOCATOR_OP_KIND_FREE => {
-            if (op.unnamed_0.Free.Pointer) |ptr| {
-                const data: [*]const u8 = @as([*]const u8, @ptrCast(ptr)) - @sizeOf(SizeInt);
-                const size: *align(@alignOf(u8)) const SizeInt = @ptrCast(data);
-                const mem = data[0..size.*];
-                allocator.free(mem);
-            }
-        },
-        else => {},
-    }
 }

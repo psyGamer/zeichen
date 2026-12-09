@@ -1,8 +1,12 @@
 using System;
 using System.Runtime.InteropServices;
 
-public static unsafe partial class Zeichen
+file class ZeichenException(Zeichen.Result err) : Exception
 {
+    public override string Message => err.GetMessage();
+}
+
+public static unsafe partial class Zeichen {
     private const string LibraryName = "zeichen";
 
     public enum Result : uint
@@ -43,9 +47,16 @@ public static unsafe partial class Zeichen
     }
 
     [StructLayout(LayoutKind.Sequential)]
-    public struct Font
+    public struct Font : IEquatable<Font>
     {
         private uint Handle;
+
+        public static bool operator ==(Font lhs, Font rhs) => lhs.Handle == rhs.Handle;
+        public static bool operator !=(Font lhs, Font rhs) => lhs.Handle != rhs.Handle;
+
+        public bool Equals(Font other) => Handle == other.Handle;
+        public override bool Equals(object? obj) => obj is Font other && Equals(other);
+        public override int GetHashCode() => (int)Handle;
     }
 
     /// Initializes the library.
@@ -159,6 +170,16 @@ public static unsafe partial class Zeichen
         public GlyphOutputFormat OutputFormat;
     }
 
+    public enum GlyphColorMode : byte
+    {
+        /// Linear color space with regular alpha blending.
+        Linear = 0,
+        /// Linear color space with per-component alpha blending.
+        LinearSubpixel = 1,
+        /// sRGB color space with regular alpha blending.
+        sRGB = 2,
+    }
+
     [StructLayout(LayoutKind.Sequential)]
     public struct GlyphTexture
     {
@@ -174,11 +195,11 @@ public static unsafe partial class Zeichen
         /// Signed Y position offset for the texture.
         public sbyte OffsetY;
 
+        /// Color mode which this glyph expects for rendering.
+        public GlyphColorMode ColorMode;
+
         /// Data describing the texture, with the binary format depending on the `OutputFormat`.
         /// The pixels are laid out into height rows, with the stride depending on the `OutputFormat`.
-        ///
-        /// Each pixel represents a coverage value from 0% to 100%,
-        /// meaning the application must transform the value into sRGB color space.
         public byte* Data;
 
         /// Length of the texture data.
@@ -217,34 +238,40 @@ public static unsafe partial class Zeichen
         /// The font which this glyph is using.
         public Font Font;
 
+        /// The font size for this glyph, in points.
+        public float PointSize;
+
         /// X position of the glyph, with the top-left corner as the origin.
-        public ushort PositionX;
+        public float PositionX;
 
         /// Y position of the glyph, with the top-left corner as the origin.
-        public ushort PositionY;
-
-        /// X subpixel-position, mapped linearly to a range from 0 to 1.
-        public byte SubpixelX;
-
-        /// Y subpixel-position, mapped linearly to a range from 0 to 1.
-        public byte SubpixelY;
+        public float PositionY;
     }
 
     [StructLayout(LayoutKind.Sequential)]
-    public struct ShapeTextOptions
+    public struct ShapeTextSegment
     {
         /// The UTF-8 encoded text, which should be shaped.
         public byte* Text;
         /// Length of the text.
         public nuint TextLength;
 
-        /// The font size for the text, in points.
-        public float PointSize;
-
         /// The fonts which should be used, ordered from fallback to preferred.
         public Font* Fonts;
         /// Number of fonts.
         public nuint FontCount;
+
+        /// The font size for the text, in points.
+        public float PointSize;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct ShapeTextOptions
+    {
+        /// Individual segments which represent make up the entire text.
+        public ShapeTextSegment* Segments;
+        /// Number of segments.
+        public nuint SegmentCount;
 
         /// Maximum line length for the layed out text, before wrapping to the next line.
         /// Represents width in `.horizontal` and height in `.vertical` orientation mode.

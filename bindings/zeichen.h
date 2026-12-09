@@ -132,6 +132,16 @@ typedef struct zeichen_GlyphOptions {
     zeichen_GlyphOutputFormat output_format;
 } zeichen_GlyphOptions;
 
+typedef uint8_t zeichen_GlyphColorMode;
+enum {
+    /// Linear color space with regular alpha blending.
+    ZEICHEN_GLYPH_COLOR_MODE_LINEAR = 0,
+    /// Linear color space with per-component alpha blending.
+    ZEICHEN_GLYPH_COLOR_MODE_LINEAR_SUBPIXEL = 1,
+    /// sRGB color space with regular alpha blending.
+    ZEICHEN_GLYPH_COLOR_MODE_SRGB = 2,
+};
+
 typedef struct zeichen_GlyphTexture {
     /// Width of the texture.
     uint32_t width;
@@ -145,11 +155,11 @@ typedef struct zeichen_GlyphTexture {
     /// Signed Y position offset for the texture.
     int8_t offset_y;
 
+    /// Color mode which this glyph expects for rendering.
+    zeichen_GlyphColorMode color_mode;
+
     /// Data describing the texture, with the binary format depending on the `output_format`.
     /// The pixels are laid out into height rows, with the stride depending on the `output_format`.
-    ///
-    /// Each pixel represents a coverage value from 0% to 100%,
-    /// meaning the application must transform the value into sRGB color space.
     const uint8_t *data;
 
     /// Length of the texture data.
@@ -184,33 +194,37 @@ typedef struct zeichen_ShapedGlyph {
     /// The font which this glyph is using.
     zeichen_Font font;
 
+    /// The font size for this glyph, in points.
+    float size_pt;
+
     /// X position of the glyph, with the top-left corner as the origin.
-    uint16_t position_x;
+    float position_x;
 
     /// Y position of the glyph, with the top-left corner as the origin.
-    uint16_t position_y;
-
-    /// X subpixel-position, mapped linearly to a range from 0 to 1.
-    uint8_t subpixel_x;
-
-    /// Y subpixel-position, mapped linearly to a range from 0 to 1.
-    uint8_t subpixel_y;
+    float position_y;
 } zeichen_ShapedGlyph;
 
-typedef struct zeichen_ShapeTextOptions {
+typedef struct zeichen_ShapeTextSegment {
     /// The UTF-8 encoded text, which should be shaped.
     const uint8_t *text;
     /// Length of the text.
     size_t text_len;
-
-    /// The font size for the text, in points.
-    float size_pt;
 
     /// The fonts which should be used, ordered from fallback to preferred.
     const zeichen_Font *fonts;
     /// Number of fonts.
     size_t font_count;
 
+    /// The font size for the text, in points.
+    float size_pt;
+} zeichen_ShapeTextSegment;
+
+typedef struct zeichen_ShapeTextOptions {
+    /// Individual segments which represent make up the entire text.
+    const zeichen_ShapeTextSegment *segments;
+    /// Number of segments.
+    size_t segment_count;
+    
     /// Maximum line length for the layed out text, before wrapping to the next line.
     /// Represents width in `.horizontal` and height in `.vertical` orientation mode.
     float max_line_length;

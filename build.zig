@@ -22,11 +22,12 @@ pub fn build(b: *std.Build) !void {
     const log_level = b.option(std.log.Level, "log-level", "Specifies the minimum log level") orelse std.log.Level.warn;
 
     const system_backend = b.option(SystemBackend, "system-backend", "Backend used for system integration") orelse .none;
-    const render_backend = b.option(RenderBackend, "render-backend", "Backend used for glyph rendering") orelse .none;
-    const shape_backend = b.option(ShapeBackend, "shape-backend", "Backend used for text shaping") orelse .none;
+    const render_backend = b.option(RenderBackend, "render-backend", "Backend used for glyph rendering") orelse .freetype;
+    const shape_backend = b.option(ShapeBackend, "shape-backend", "Backend used for text shaping") orelse .kb;
 
     const enable_freetype = render_backend == .freetype;
     const enable_kb = shape_backend == .kb;
+    const enable_stb_image_resize2 = enable_freetype;
 
     var imports: std.ArrayList(std.Build.Module.Import) = .empty;
 
@@ -62,7 +63,30 @@ pub fn build(b: *std.Build) !void {
 
     if (enable_kb) {
         const kb_dep = try b.dependencyLazy("kb", .{});
-        const kb_obj = buildKb(b, target, optimize);
+
+        const kb_mod = b.createModule(.{
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+        });
+        kb_mod.addCSourceFile(.{
+            .flags = &.{"-fno-sanitize=alignment"},
+            .file = b.addWriteFiles().add("kb_text_shape.c",
+                \\#include <stddef.h>
+                \\
+                \\void *zeichen_malloc(void *library, size_t size);
+                \\void zeichen_free(void *library, void *pointer);
+                \\
+                \\#define KBTS_MALLOC(Data, Size) zeichen_malloc(Data, Size)
+                \\#define KBTS_FREE(Data, Pointer) zeichen_free(Data, Pointer)
+                \\
+                \\#define KB_TEXT_SHAPE_IMPLEMENTATION
+                \\#include <kb_text_shape.h>
+            ),
+            .language = .c,
+        });
+        kb_mod.addIncludePath(kb_dep.path(""));
+
         const kb_trans: Translator = .init(translate_c, .{
             .c_source_file = b.addWriteFiles().add("kb.h",
                 \\#include <kb_text_shape.h>
@@ -71,9 +95,54 @@ pub fn build(b: *std.Build) !void {
             .optimize = optimize,
         });
         kb_trans.addIncludePath(kb_dep.path(""));
-        kb_trans.addObject(kb_obj);
+        kb_trans.addObject(b.addObject(.{
+            .name = "kb",
+            .root_module = kb_mod,
+        }));
 
         try imports.append(b.allocator, .{ .name = "kb", .module = kb_trans.mod });
+    }
+
+    if (enable_stb_image_resize2) {
+        const stb_dep = try b.dependencyLazy("stb_image_resize2", .{});
+
+        const stb_mod = b.createModule(.{
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+        });
+        stb_mod.addCSourceFile(.{
+            .flags = &.{"-fno-sanitize=alignment"},
+            .file = b.addWriteFiles().add("stb_image_resize2.c",
+                \\#include <stddef.h>
+                \\
+                \\void *zeichen_malloc(void *library, size_t size);
+                \\void zeichen_free(void *library, void *pointer);
+                \\
+                \\#define STBIR_MALLOC(size, user_data) zeichen_malloc(user_data, size)
+                \\#define STBIR_FREE(ptr, user_data) zeichen_free(user_data, ptr)
+                \\
+                \\#define STB_IMAGE_RESIZE_IMPLEMENTATION
+                \\#include <stb_image_resize2.h>
+            ),
+            .language = .c,
+        });
+        stb_mod.addIncludePath(stb_dep.path(""));
+
+        const stb_trans: Translator = .init(translate_c, .{
+            .c_source_file = b.addWriteFiles().add("stb_image_resize2.h",
+                \\#include <stb_image_resize2.h>
+            ),
+            .target = target,
+            .optimize = optimize,
+        });
+        stb_trans.addIncludePath(stb_dep.path(""));
+        stb_trans.addObject(b.addObject(.{
+            .name = "stb_image_resize2",
+            .root_module = stb_mod,
+        }));
+
+        try imports.append(b.allocator, .{ .name = "stb_image_resize2", .module = stb_trans.mod });
     }
 
     const options = b.addOptions();
@@ -87,7 +156,6 @@ pub fn build(b: *std.Build) !void {
         .target = target,
         .optimize = optimize,
         .root_source_file = b.path("src/lib.zig"),
-        .strip = optimize != .debug,
         .imports = try imports.toOwnedSlice(b.allocator),
     });
     const lib = b.addLibrary(.{
@@ -129,12 +197,11 @@ fn buildKb(
         .target = target,
         .optimize = optimize,
         .link_libc = true,
-        .strip = optimize != .debug,
     });
 
     const impl_path = b.addWriteFiles().add("kb_text_shape.c",
         \\#define KB_TEXT_SHAPE_IMPLEMENTATION
-        \\#include "kb_text_shape.h"
+        \\#include <kb_text_shape.h>
     );
 
     kb_mod.addIncludePath(kb_dep.path(""));

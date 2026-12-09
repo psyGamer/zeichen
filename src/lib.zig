@@ -137,10 +137,6 @@ pub const Error = std.mem.Allocator.Error || error{
     ShapeText,
 };
 
-/// Type used for linearly mapping fraction subpixels
-pub const SubpixelInt = u8;
-pub const subpixel_resolution = std.math.maxInt(SubpixelInt) + 1;
-
 /// Initializes the library.
 pub fn init(allocator: std.mem.Allocator) Error!Library {
     var backends: Backends = undefined;
@@ -200,7 +196,7 @@ pub fn loadFont(library: *Library, options: FontOptions) Error!FontHandle {
             }
         };
 
-        font.* = BackendFont.initFromData(library.backends[backend_idx], data) catch |err| switch (err) {
+        font.* = BackendFont.initFromData(library.backends[backend_idx], library, data) catch |err| switch (err) {
             backend_types[backend_idx].backend_error => return error.InvalidFont,
             else => |e| return e,
         };
@@ -261,14 +257,16 @@ pub const GlyphOutputFormat = enum(u8) {
     /// When `render_mode` is `.horizontal_subpixel`, the 3 color channels represent the 3 subpixel values.
     /// Stride per row is always `width * 4` bytes.
     rgba_32bpp = 3,
-    /// Premultiplied ARGB bitmap with 4 bytes per pixel.
+    /// Premultiplied RGBA bitmap with 4 bytes per pixel.
     /// When `render_mode` is `.monochrome` or `.grayscale` or `.vertical_subpixel`, all 4 channels will contain the same value.
     /// When `render_mode` is `.horizontal_subpixel`, the 3 color channels represent the 3 subpixel values.
     /// Stride per row is always `width * 4` bytes.
-    argb_premultiplied_32bpp = 4,
+    rgba_premultiplied_32bpp = 4,
 };
 
 pub const GlyphOptions = extern struct {
+    pub const subpixel_resolution = std.math.maxInt(u8) + 1;
+
     /// The ID of the glyph within the font.
     id: u32,
     /// The font which this glyph is using.
@@ -277,9 +275,9 @@ pub const GlyphOptions = extern struct {
     size_pt: f32,
 
     /// X subpixel-position, mapped linearly to a range from 0 to 1.
-    subpixel_x: SubpixelInt,
+    subpixel_x: u8,
     /// Y subpixel-position, mapped linearly to a range from 0 to 1.
-    subpixel_y: SubpixelInt,
+    subpixel_y: u8,
 
     /// Controls if the glyph is hinted before rendering.
     hinting: bool = true,
@@ -289,6 +287,15 @@ pub const GlyphOptions = extern struct {
 
     /// Determines how the resulting byte-buffer will be layed out.
     output_format: GlyphOutputFormat = .rgb_24bpp,
+};
+
+pub const GlyphColorMode = enum(u8) {
+    /// Linear color space with regular alpha blending.
+    linear = 0,
+    /// Linear color space with per-component alpha blending.
+    linear_subpixel = 1,
+    /// sRGB color space with regular alpha blending.
+    srgb = 2,
 };
 
 pub const GlyphTexture = extern struct {
@@ -302,12 +309,13 @@ pub const GlyphTexture = extern struct {
     /// Signed Y position offset for the texture.
     offset_y: i8,
 
+    /// Color mode which this glyph expects for rendering.
+    color_mode: GlyphColorMode,
+
     /// Data describing the texture, with the binary format depending on the `output_format`.
     /// The pixels are layed out into `height` rows, with the stride depending on the `output_format`.
-    ///
-    /// Each pixel represents a coverage value from 0% to 100%,
-    /// meaning the application must transform the value into sRGB color space.
-    data: [*]const u8,
+    data: [*]align(@alignOf(u32)) const u8,
+    /// Length of the texture data.
     data_len: usize,
 };
 
@@ -336,27 +344,29 @@ pub const ShapedGlyph = extern struct {
     id: u32,
     /// The font which this glyph is using.
     font: FontHandle,
+    /// The font size for this glyph, in points.
+    size_pt: f32,
 
     /// X position of the glyph, with the top-left corner as the origin.
-    position_x: u16,
+    position_x: f32,
     /// Y position of the glyph, with the top-left corner as the origin.
-    position_y: u16,
-
-    /// X subpixel-position, mapped linearly to a range from 0 to 1.
-    subpixel_x: SubpixelInt,
-    /// Y subpixel-position, mapped linearly to a range from 0 to 1.
-    subpixel_y: SubpixelInt,
+    position_y: f32,
 };
 
-pub const ShapeTextOptions = struct {
+pub const ShapeTextSegment = struct {
     /// The UTF-8 encoded text, which should be shaped.
     text: []const u8,
 
-    /// The font size for the text, in points.
-    size_pt: f32,
-
     /// The fonts which should be used, ordered from fallback to preferred.
     fonts: []const FontHandle,
+
+    /// The font size for the text, in points.
+    size_pt: f32,
+};
+
+pub const ShapeTextOptions = struct {
+    /// Individual segments which represent make up the entire text.
+    segments: []const ShapeTextSegment,
 
     /// Maximum line length for the layed out text, before wrapping to the next line.
     /// Represents width in `.horizontal` and height in `.vertical` orientation mode.

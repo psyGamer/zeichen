@@ -25,5 +25,9 @@
             .hash = "N-V-__8AALqjHQCiQE78M1bIx52gy-wz2TENMNQ1hGI2DrFt",
             .lazy = true,
         },
+        .stb_image_resize2 = .{
+            .url = "git+https://github.com/nothings/stb_image_resize#a4f303e34a92d1410d510cbe85a1781ce4b8c9fd",
+            .hash = "N-V-__8AALxjDQDSToEpyTPCnOOurvV-BQLxfkHSpFvj02r0",
+        },
     },
 }

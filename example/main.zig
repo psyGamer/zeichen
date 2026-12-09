@@ -17,21 +17,25 @@ pub fn main(init: std.process.Init) !void {
 
     const size = 12.0;
     const glyphs = try zeichen.shapeTextUtf8(.{
-        .text = "Hallo Welt",
-        .size_pt = size,
-        .fonts = &.{font},
+        .segments = &.{.{
+            .text = "Hallo Welt ",
+            .fonts = &.{font},
+            .size_pt = size,
+        }},
     });
     defer zeichen.freeShape(glyphs);
 
     for (glyphs) |glyph| {
         std.log.debug("- {}", .{glyph});
+        const mod_x = std.math.modf(glyph.position_x);
+        const mod_y = std.math.modf(glyph.position_y);
         const texture = try zeichen.renderGlyph(.{
             .id = glyph.id,
             .font = glyph.font,
             .size_pt = size,
 
-            .subpixel_x = glyph.subpixel_x,
-            .subpixel_y = glyph.subpixel_y,
+            .subpixel_x = @intFromFloat(mod_x.fpart * Zeichen.GlyphOptions.subpixel_resolution),
+            .subpixel_y = @intFromFloat(mod_y.fpart * Zeichen.GlyphOptions.subpixel_resolution),
         });
         defer zeichen.freeGlyph(texture);
         std.log.info("- {}", .{texture});
