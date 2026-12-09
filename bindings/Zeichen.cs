@@ -3,6 +3,8 @@ using System.Runtime.InteropServices;
 
 public static unsafe partial class Zeichen
 {
+    private const string LibraryName = "zeichen";
+
     public enum Result : uint
     {
         OK = 0,
@@ -16,7 +18,28 @@ public static unsafe partial class Zeichen
         /// The requested glyph could not be rendered onto a texture.
         RenderGlyph = 4,
         /// The requested text could not be shaped into glyphs.
-        ShapeText = 5
+        ShapeText = 5,
+    }
+
+    /// Provides a human-readable message for the error type.
+    public static string GetMessage(this Result result) => result switch
+    {
+        Result.OK => "OK",
+        Result.OutOfMemory => "The system wasn't able to provide the requested memory.",
+        Result.InitializeBackend => "A backend library failed to initialize.",
+        Result.InvalidFont => "The provided font could not be properly loaded/parsed.",
+        Result.RenderGlyph => "The requested glyph could not be rendered onto a texture.",
+        Result.ShapeText => "The requested text could not be shaped into glyphs.",
+        _ => "Unknown error",
+    };
+
+    /// Throws an exception if the operation wasn't successful.
+    public static void ThrowIfError(this Result result)
+    {
+        if (result != Result.OK)
+        {
+            throw new ZeichenException(result);
+        }
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -26,20 +49,21 @@ public static unsafe partial class Zeichen
     }
 
     /// Initializes the library.
-    [LibraryImport("zeichen", EntryPoint = "zeichen_init")]
+    [LibraryImport(LibraryName, EntryPoint = "zeichen_init")]
     public static partial Result Init(
         out IntPtr outLibrary
     );
 
     /// Deinitializes the library.
-    [LibraryImport("zeichen", EntryPoint = "zeichen_deinit")]
+    [LibraryImport(LibraryName, EntryPoint = "zeichen_deinit")]
     public static partial void Deinit(
         IntPtr library
     );
 
-    /// Loads the font from the binary data.
+    /// Load the font from an in-memory data stream.
+    /// Memory must stay valid until `UnloadFont` is called.
     /// Supported font formats depend on the backing libraries.
-    [LibraryImport("zeichen", EntryPoint = "zeichen_load_font_from_memory")]
+    [LibraryImport(LibraryName, EntryPoint = "zeichen_load_font_from_memory")]
     public static partial Result LoadFontFromMemory(
         IntPtr library,
         out Font outFont,
@@ -48,11 +72,13 @@ public static unsafe partial class Zeichen
     );
 
     /// Unloads a previously loaded font.
-    [LibraryImport("zeichen", EntryPoint = "zeichen_unload_font")]
+    [LibraryImport(LibraryName, EntryPoint = "zeichen_unload_font")]
     public static partial void UnloadFont(
         IntPtr library,
         Font font
     );
+
+    public const int SubpixelResolution = sizeof(byte) + 1;
 
     public enum GlyphRenderMode : byte
     {
@@ -87,16 +113,22 @@ public static unsafe partial class Zeichen
         Grayscale_8BPP = 1,
 
         /// RGB bitmap with 3 bytes per pixel.
-        /// When `RenderMode` is monochrome, grayscale, or vertical_subpixel, all 3 channels contain the same value.
-        /// When `RenderMode` is horizontal_subpixel, the 3 channels represent the 3 subpixel values.
+        /// When `RenderMode` is `Monochrome` or `Grayscale` or `VerticalSubpixel`, all 3 channels contain the same value.
+        /// When `RenderMode` is `HorizontalSubpixel`, the 3 channels represent the 3 subpixel values.
         /// Stride per row is always `width * 3` bytes.
         RGB_24BPP = 2,
 
         /// RGBA bitmap with 4 bytes per pixel.
-        /// When `RenderMode` is monochrome, grayscale, or vertical_subpixel, all 3 channels contain the same value.
-        /// When `RenderMode` is horizontal_subpixel, the 3 channels represent the 3 subpixel values.
+        /// When `render_mode` is `Monochrome` or `Grayscale` or `VerticalSubpixel`, all 4 channels will contain the same value.
+        /// When `render_mode` is `HorizontalSubpixel`, the 3 color channels represent the 3 subpixel values.
         /// Stride per row is always `width * 4` bytes.
         RGBA_32BPP = 3,
+
+        /// Premultiplied ARGB bitmap with 4 bytes per pixel.
+        /// When `render_mode` is `Monochrome` or `Grayscale` or `VerticalSubpixel`, all 4 channels will contain the same value.
+        /// When `render_mode` is `HorizontalSubpixel`, the 3 color channels represent the 3 subpixel values.
+        /// Stride per row is always `width * 4` bytes.
+        ARGB_PREMULTIPLIED_32BPP = 4,
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -131,26 +163,32 @@ public static unsafe partial class Zeichen
     public struct GlyphTexture
     {
         /// Width of the texture.
-        public uint width;
+        public uint Width;
 
         /// Height of the texture.
-        public uint height;
+        public uint Height;
+
+        /// Signed X position offset for the texture.
+        public sbyte OffsetX;
+
+        /// Signed Y position offset for the texture.
+        public sbyte OffsetY;
 
         /// Data describing the texture, with the binary format depending on the `OutputFormat`.
         /// The pixels are laid out into height rows, with the stride depending on the `OutputFormat`.
         ///
         /// Each pixel represents a coverage value from 0% to 100%,
         /// meaning the application must transform the value into sRGB color space.
-        public byte* data;
+        public byte* Data;
 
         /// Length of the texture data.
-        public nuint data_len;
+        public nuint DataLength;
     }
 
     /// Renders the given glyph to a buffer.
     /// The format of the output is based on the `render_mode` option.
     /// Must be freed with `freeGlyphTexture`.
-    [LibraryImport("zeichen", EntryPoint = "zeichen_render_glyph")]
+    [LibraryImport(LibraryName, EntryPoint = "zeichen_render_glyph")]
     public static partial Result RenderGlyph(
         IntPtr library,
         GlyphOptions options,
@@ -158,10 +196,10 @@ public static unsafe partial class Zeichen
     );
 
     /// Frees a previously rendered glyph.
-    [LibraryImport("zeichen", EntryPoint = "zeichen_free_glyph")]
+    [LibraryImport(LibraryName, EntryPoint = "zeichen_free_glyph")]
     public static partial void FreeGlyph(
         IntPtr library,
-        GlyphTexture texture
+        in GlyphTexture texture
     );
 
     public enum Orientation : byte
@@ -179,11 +217,11 @@ public static unsafe partial class Zeichen
         /// The font which this glyph is using.
         public Font Font;
 
-        /// X offset of the glyph from the top-left corner.
-        public ushort OffsetX;
+        /// X position of the glyph, with the top-left corner as the origin.
+        public ushort PositionX;
 
-        /// Y offset of the glyph from the top-left corner.
-        public ushort OffsetY;
+        /// Y position of the glyph, with the top-left corner as the origin.
+        public ushort PositionY;
 
         /// X subpixel-position, mapped linearly to a range from 0 to 1.
         public byte SubpixelX;
@@ -217,16 +255,16 @@ public static unsafe partial class Zeichen
     }
 
     /// Shapes the given text with the provided options and provides a list of glyph positions.
-    [LibraryImport("zeichen", EntryPoint = "zeichen_shape_text_utf8")]
+    [LibraryImport(LibraryName, EntryPoint = "zeichen_shape_text_utf8")]
     public static partial Result ShapeTextUTF8(
         IntPtr library,
-        ShapeTextOptions* options,
+        ShapeTextOptions options,
         out ShapedGlyph* outGlyphs,
-        nuint* out_count
+        out nuint out_count
     );
 
     /// Frees previously shaped glyphs.
-    [LibraryImport("zeichen", EntryPoint = "zeichen_free_shape")]
+    [LibraryImport(LibraryName, EntryPoint = "zeichen_free_shape")]
     public static partial void FreeShape(
         IntPtr library,
         ShapedGlyph* glyphs,

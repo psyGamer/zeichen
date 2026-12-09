@@ -37,7 +37,8 @@ void zeichen_deinit(
     zeichen_Library library
 );
 
-/// Loads the font from the binary data.
+/// Load the font from an in-memory data stream.
+/// Memory must stay valid until `zeichen_unload_font` is called.
 /// Supported font formats depend on the backing libraries.
 zeichen_Result zeichen_load_font_from_memory(
     zeichen_Library library,
@@ -51,6 +52,8 @@ void zeichen_unload_font(
     zeichen_Library library,
     zeichen_Font font
 );
+
+#define ZEICHEN_SUBPIXEL_RESOLUTION (sizeof(uint8_t) + 1)
 
 typedef uint8_t zeichen_GlyphRenderMode;
 enum {
@@ -85,16 +88,22 @@ enum {
     ZEICHEN_GLYPH_OUTPUT_FORMAT_GRAYSCALE_8BPP = 1,
 
     /// RGB bitmap with 3 bytes per pixel.
-    /// When `render_mode` is monochrome, grayscale, or vertical_subpixel, all 3 channels contain the same value.
-    /// When `render_mode` is horizontal_subpixel, the 3 channels represent the 3 subpixel values.
+    /// When `render_mode` is `MONOCHROME`, `GRAYSCALE`, or `VERTICAL_SUBPIXEL`, all 3 channels contain the same value.
+    /// When `render_mode` is `HORIZONTAL_SUBPIXEL`, the 3 channels represent the 3 subpixel values.
     /// Stride per row is always `width * 3` bytes.
     ZEICHEN_GLYPH_OUTPUT_FORMAT_RGB_24BPP = 2,
 
     /// RGBA bitmap with 4 bytes per pixel.
-    /// When `render_mode` is monochrome, grayscale, or vertical_subpixel, all 3 channels contain the same value.
-    /// When `render_mode` is horizontal_subpixel, the 3 channels represent the 3 subpixel values.
+    /// When `render_mode` is `MONOCHROME` or `GRAYSCALE` or `VERTICAL_SUBPIXEL`, all 4 channels will contain the same value.
+    /// When `render_mode` is `HORIZONTAL_SUBPIXEL`, the 3 color channels represent the 3 subpixel values.
     /// Stride per row is always `width * 4` bytes.
     ZEICHEN_GLYPH_OUTPUT_FORMAT_RGBA_32BPP = 3,
+
+    /// Premultiplied ARGB bitmap with 4 bytes per pixel.
+    /// When `render_mode` is `MONOCHROME` or `GRAYSCALE` or `VERTICAL_SUBPIXEL`, all 4 channels will contain the same value.
+    /// When `render_mode` is `HORIZONTAL_SUBPIXEL`, the 3 color channels represent the 3 subpixel values.
+    /// Stride per row is always `width * 4` bytes.
+    ZEICHEN_GLYPH_OUTPUT_FORMAT_ARGB_PREMULTIPLIED_32BPP = 4,
 };
 
 typedef struct zeichen_GlyphOptions {
@@ -130,6 +139,12 @@ typedef struct zeichen_GlyphTexture {
     /// Height of the texture.
     uint32_t height;
 
+    /// Signed X position offset for the texture.
+    int8_t offset_x;
+
+    /// Signed Y position offset for the texture.
+    int8_t offset_y;
+
     /// Data describing the texture, with the binary format depending on the `output_format`.
     /// The pixels are laid out into height rows, with the stride depending on the `output_format`.
     ///
@@ -153,7 +168,7 @@ zeichen_Result zeichen_render_glyph(
 /// Frees a previously rendered glyph.
 void zeichen_free_glyph(
     zeichen_Library library,
-    zeichen_GlyphTexture texture
+    const zeichen_GlyphTexture *texture
 );
 
 typedef uint8_t zeichen_Orientation;
@@ -169,11 +184,11 @@ typedef struct zeichen_ShapedGlyph {
     /// The font which this glyph is using.
     zeichen_Font font;
 
-    /// X offset of the glyph from the top-left corner.
-    uint16_t offset_x;
+    /// X position of the glyph, with the top-left corner as the origin.
+    uint16_t position_x;
 
-    /// Y offset of the glyph from the top-left corner.
-    uint16_t offset_y;
+    /// Y position of the glyph, with the top-left corner as the origin.
+    uint16_t position_y;
 
     /// X subpixel-position, mapped linearly to a range from 0 to 1.
     uint8_t subpixel_x;
@@ -207,7 +222,7 @@ typedef struct zeichen_ShapeTextOptions {
 /// Shapes the given text with the provided options and provides a list of glyph positions.
 zeichen_Result zeichen_shape_text_utf8(
     zeichen_Library library,
-    const zeichen_ShapeTextOptions *options,
+    zeichen_ShapeTextOptions options,
     const zeichen_ShapedGlyph **out_glyphs,
     size_t *out_count
 );

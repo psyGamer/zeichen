@@ -183,10 +183,11 @@ pub fn deinit(library: *Library) void {
 
 pub const FontOptions = union(enum) {
     /// Load the font from an in-memory data stream.
+    /// Memory must stay valid until `unloadFont` is called.
     data: []const u8,
 };
 
-/// Loads the font from the binary data.
+/// Loads the font from the provided data source.
 /// Supported font formats depend on the backing libraries.
 pub fn loadFont(library: *Library, options: FontOptions) Error!FontHandle {
     const data = options.data; // TODO: Support other sources
@@ -252,14 +253,19 @@ pub const GlyphOutputFormat = enum(u8) {
     grayscale_8bpp = 1,
     /// RGB bitmap with 3 bytes per pixel.
     /// When `render_mode` is `.monochrome` or `.grayscale` or `.vertical_subpixel`, all 3 channels will contain the same value.
-    /// When `render_mode` is `.horizontal_subpixel`, the 3 channels represent the 3 subpixel values
+    /// When `render_mode` is `.horizontal_subpixel`, the 3 channels represent the 3 subpixel values.
     /// Stride per row is always `width * 3` bytes.
     rgb_24bpp = 2,
     /// RGBA bitmap with 4 bytes per pixel.
-    /// When `render_mode` is `.monochrome` or `.grayscale` or `.vertical_subpixel`, all 3 channels will contain the same value.
-    /// When `render_mode` is `.horizontal_subpixel`, the 3 channels represent the 3 subpixel values
+    /// When `render_mode` is `.monochrome` or `.grayscale` or `.vertical_subpixel`, all 4 channels will contain the same value.
+    /// When `render_mode` is `.horizontal_subpixel`, the 3 color channels represent the 3 subpixel values.
     /// Stride per row is always `width * 4` bytes.
     rgba_32bpp = 3,
+    /// Premultiplied ARGB bitmap with 4 bytes per pixel.
+    /// When `render_mode` is `.monochrome` or `.grayscale` or `.vertical_subpixel`, all 4 channels will contain the same value.
+    /// When `render_mode` is `.horizontal_subpixel`, the 3 color channels represent the 3 subpixel values.
+    /// Stride per row is always `width * 4` bytes.
+    argb_premultiplied_32bpp = 4,
 };
 
 pub const GlyphOptions = extern struct {
@@ -290,6 +296,11 @@ pub const GlyphTexture = extern struct {
     width: u32,
     /// Height of the texture.
     height: u32,
+
+    /// Signed X position offset for the texture.
+    offset_x: i8,
+    /// Signed Y position offset for the texture.
+    offset_y: i8,
 
     /// Data describing the texture, with the binary format depending on the `output_format`.
     /// The pixels are layed out into `height` rows, with the stride depending on the `output_format`.
@@ -326,10 +337,10 @@ pub const ShapedGlyph = extern struct {
     /// The font which this glyph is using.
     font: FontHandle,
 
-    /// X offset of the glyph from the top-left corner.
-    offset_x: u16,
-    /// Y offset of the glyph from the top-left corner.
-    offset_y: u16,
+    /// X position of the glyph, with the top-left corner as the origin.
+    position_x: u16,
+    /// Y position of the glyph, with the top-left corner as the origin.
+    position_y: u16,
 
     /// X subpixel-position, mapped linearly to a range from 0 to 1.
     subpixel_x: SubpixelInt,

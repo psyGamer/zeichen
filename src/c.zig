@@ -79,9 +79,9 @@ pub export fn zeichen_render_glyph(library: zeichen_Library, options: zeichen_Gl
     return .ok;
 }
 
-pub export fn zeichen_free_glyph(library: zeichen_Library, texture: zeichen_GlyphTexture) void {
+pub export fn zeichen_free_glyph(library: zeichen_Library, texture: *const zeichen_GlyphTexture) void {
     const zeichen: *Zeichen = @ptrCast(library);
-    zeichen.freeGlyph(texture);
+    zeichen.freeGlyph(texture.*);
 }
 
 pub const zeichen_Orientation = Zeichen.Orientation;
@@ -107,7 +107,7 @@ pub const zeichen_ShapeTextOptions = extern struct {
     orientation: zeichen_Orientation = .horizontal,
 };
 
-pub export fn zeichen_shape_text_utf8(library: zeichen_Library, options: *const zeichen_ShapeTextOptions, out_glyphs: *[*]const zeichen_ShapedGlyph, out_count: *usize) zeichen_Result {
+pub export fn zeichen_shape_text_utf8(library: zeichen_Library, options: zeichen_ShapeTextOptions, out_glyphs: *[*]const zeichen_ShapedGlyph, out_count: *usize) zeichen_Result {
     const zeichen: *Zeichen = @ptrCast(library);
     const glyphs = zeichen.shapeTextUtf8(.{
         .text = options.text[0..options.text_len],

@@ -105,7 +105,7 @@ pub fn shapeTextUtf8(backend: *Backend, library: *Library, options: Library.Shap
             }
 
             // TODO: Support vertical text
-            const advance = @round(@as(f32, @floatFromInt(glyph.AdvanceX)) * scale);
+            const advance = @as(f32, @floatFromInt(glyph.AdvanceX)) * scale;
             const next_x = curr_x + advance;
             // TODO: Use a soft line break
             if (next_x > options.max_line_length) {
@@ -116,8 +116,8 @@ pub fn shapeTextUtf8(backend: *Backend, library: *Library, options: Library.Shap
             const mod_x = std.math.modf(curr_x + @as(f32, @floatFromInt(glyph.OffsetX)) * scale);
             const mod_y = std.math.modf(curr_y + @as(f32, @floatFromInt(glyph.OffsetY)) * scale);
             try glyphs.append(library.allocator, .{
-                .offset_x = @intFromFloat(mod_x.ipart),
-                .offset_y = @intFromFloat(mod_y.ipart),
+                .position_x = @intFromFloat(mod_x.ipart),
+                .position_y = @intFromFloat(mod_y.ipart),
                 .subpixel_x = @intFromFloat(mod_x.fpart * Library.subpixel_resolution),
                 .subpixel_y = @intFromFloat(mod_y.fpart * Library.subpixel_resolution),
                 .font = handle,
