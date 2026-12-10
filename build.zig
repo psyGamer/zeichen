@@ -22,8 +22,8 @@ pub fn build(b: *std.Build) !void {
     const log_level = b.option(std.log.Level, "log-level", "Specifies the minimum log level") orelse std.log.Level.warn;
 
     const system_backend = b.option(SystemBackend, "system-backend", "Backend used for system integration") orelse .none;
-    const render_backend = b.option(RenderBackend, "render-backend", "Backend used for glyph rendering") orelse .freetype;
-    const shape_backend = b.option(ShapeBackend, "shape-backend", "Backend used for text shaping") orelse .kb;
+    const render_backend = b.option(RenderBackend, "render-backend", "Backend used for glyph rendering") orelse .none;
+    const shape_backend = b.option(ShapeBackend, "shape-backend", "Backend used for text shaping") orelse .none;
 
     const enable_freetype = render_backend == .freetype;
     const enable_kb = shape_backend == .kb;
@@ -34,29 +34,17 @@ pub fn build(b: *std.Build) !void {
     const translate_c = b.dependency("translate_c", .{});
 
     if (enable_freetype) {
-        var freetype_options: Translator.Options = .{
+        const freetype_trans: Translator = .init(translate_c, .{
             .c_source_file = b.addWriteFiles().add("freetype.h",
                 \\#include <freetype/freetype.h>
                 \\#include <freetype/ftglyph.h>
             ),
+            .link_system_libs = &.{
+                .{ .name = "freetype2", .options = .{ .preferred_link_mode = .static } },
+            },
             .target = target,
             .optimize = optimize,
-        };
-
-        const freetype_trans: Translator = b: {
-            if (b.systemIntegrationOption("freetype", .{})) {
-                freetype_options.link_system_libs = &.{
-                    .{ .name = "freetype2", .options = .{ .use_pkg_config = .force } },
-                };
-                break :b .init(translate_c, freetype_options);
-            } else {
-                const freetype_dep = try b.dependencyLazy("freetype", .{});
-                const trans: Translator = .init(translate_c, freetype_options);
-                trans.addIncludePath(freetype_dep.path("include"));
-                trans.linkLibrary(freetype_dep.artifact("freetype"));
-                break :b trans;
-            }
-        };
+        });
 
         try imports.append(b.allocator, .{ .name = "freetype", .module = freetype_trans.mod });
     }
@@ -68,6 +56,7 @@ pub fn build(b: *std.Build) !void {
             .target = target,
             .optimize = optimize,
             .link_libc = true,
+            .pic = true,
         });
         kb_mod.addCSourceFile(.{
             .flags = &.{"-fno-sanitize=alignment"},
@@ -110,6 +99,7 @@ pub fn build(b: *std.Build) !void {
             .target = target,
             .optimize = optimize,
             .link_libc = true,
+            .pic = true,
         });
         stb_mod.addCSourceFile(.{
             .flags = &.{"-fno-sanitize=alignment"},
@@ -155,6 +145,8 @@ pub fn build(b: *std.Build) !void {
     const mod = b.addModule("zeichen", .{
         .target = target,
         .optimize = optimize,
+        .link_libc = true,
+        .strip = optimize != .debug,
         .root_source_file = b.path("src/lib.zig"),
         .imports = try imports.toOwnedSlice(b.allocator),
     });

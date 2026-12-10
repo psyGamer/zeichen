@@ -1,4 +1,5 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const Zeichen = @import("lib.zig");
 
 const log = std.log.scoped(.zeichen);
@@ -29,7 +30,29 @@ pub const zeichen_Result = enum(u32) {
 // Since the free operation does not provide a size, we have to store it inside the allocation
 const SizeInt = usize;
 
-pub export fn zeichen_malloc(library: zeichen_Library, size: usize) ?*anyopaque {
+comptime {
+    // Conditionally export certain functions, depending on backend support
+    if (builtin.output_mode == .Lib and builtin.link_libc) {
+        @export(&zeichen_malloc, .{ .name = "zeichen_malloc" });
+        @export(&zeichen_free, .{ .name = "zeichen_free" });
+        @export(&zeichen_init, .{ .name = "zeichen_init" });
+        @export(&zeichen_deinit, .{ .name = "zeichen_deinit" });
+
+        @export(&zeichen_load_font_from_memory, .{ .name = "zeichen_load_font_from_memory" });
+        @export(&zeichen_unload_font, .{ .name = "zeichen_unload_font" });
+
+        if (Zeichen.has_render_backend) {
+            @export(&zeichen_render_glyph, .{ .name = "zeichen_render_glyph" });
+            @export(&zeichen_free_glyph, .{ .name = "zeichen_free_glyph" });
+        }
+        if (Zeichen.has_shape_backend) {
+            @export(&zeichen_shape_text_utf8, .{ .name = "zeichen_shape_text_utf8" });
+            @export(&zeichen_free_shape, .{ .name = "zeichen_free_shape" });
+        }
+    }
+}
+
+pub fn zeichen_malloc(library: zeichen_Library, size: usize) callconv(.c) ?*anyopaque {
     const zeichen: *Zeichen = @ptrCast(library);
 
     const alloc_size = @sizeOf(SizeInt) + size;
@@ -42,7 +65,7 @@ pub export fn zeichen_malloc(library: zeichen_Library, size: usize) ?*anyopaque 
     }
 }
 
-pub export fn zeichen_free(library: zeichen_Library, pointer: ?*anyopaque) void {
+pub fn zeichen_free(library: zeichen_Library, pointer: ?*anyopaque) callconv(.c) void {
     const zeichen: *Zeichen = @ptrCast(library);
 
     if (pointer) |ptr| {
@@ -53,7 +76,7 @@ pub export fn zeichen_free(library: zeichen_Library, pointer: ?*anyopaque) void 
     }
 }
 
-pub export fn zeichen_init(out_library: *zeichen_Library) zeichen_Result {
+pub fn zeichen_init(out_library: *zeichen_Library) callconv(.c) zeichen_Result {
     const zeichen = std.heap.c_allocator.create(Zeichen) catch |err| {
         log.err("Failed to allocate library handle: {t}", .{err});
         return .fromError(err);
@@ -68,14 +91,14 @@ pub export fn zeichen_init(out_library: *zeichen_Library) zeichen_Result {
     return .ok;
 }
 
-pub export fn zeichen_deinit(library: zeichen_Library) void {
+pub fn zeichen_deinit(library: zeichen_Library) callconv(.c) void {
     const zeichen: *Zeichen = @ptrCast(library);
 
     zeichen.deinit();
     std.heap.c_allocator.destroy(zeichen);
 }
 
-pub export fn zeichen_load_font_from_memory(library: zeichen_Library, out_font: *zeichen_Font, data: [*]const u8, len: usize) zeichen_Result {
+pub fn zeichen_load_font_from_memory(library: zeichen_Library, out_font: *zeichen_Font, data: [*]const u8, len: usize) callconv(.c) zeichen_Result {
     const zeichen: *Zeichen = @ptrCast(library);
     const handle = zeichen.loadFont(.{ .data = data[0..len] }) catch |err| {
         log.err("Failed to load font from memory: {t}", .{err});
@@ -86,7 +109,7 @@ pub export fn zeichen_load_font_from_memory(library: zeichen_Library, out_font: 
     return .ok;
 }
 
-pub export fn zeichen_unload_font(library: zeichen_Library, font: zeichen_Font) void {
+pub fn zeichen_unload_font(library: zeichen_Library, font: zeichen_Font) callconv(.c) void {
     const zeichen: *Zeichen = @ptrCast(library);
     const handle: Zeichen.FontHandle = @bitCast(font);
     zeichen.unloadFont(handle);
@@ -95,7 +118,7 @@ pub export fn zeichen_unload_font(library: zeichen_Library, font: zeichen_Font) 
 pub const zeichen_GlyphOptions = Zeichen.GlyphOptions;
 pub const zeichen_GlyphTexture = Zeichen.GlyphTexture;
 
-pub export fn zeichen_render_glyph(library: zeichen_Library, options: zeichen_GlyphOptions, out_texture: *zeichen_GlyphTexture) zeichen_Result {
+pub fn zeichen_render_glyph(library: zeichen_Library, options: zeichen_GlyphOptions, out_texture: *zeichen_GlyphTexture) callconv(.c) zeichen_Result {
     const zeichen: *Zeichen = @ptrCast(library);
     const texture = zeichen.renderGlyph(options) catch |err| {
         log.err("Failed to load font from memory: {t}", .{err});
@@ -106,7 +129,7 @@ pub export fn zeichen_render_glyph(library: zeichen_Library, options: zeichen_Gl
     return .ok;
 }
 
-pub export fn zeichen_free_glyph(library: zeichen_Library, texture: *const zeichen_GlyphTexture) void {
+pub fn zeichen_free_glyph(library: zeichen_Library, texture: *const zeichen_GlyphTexture) callconv(.c) void {
     const zeichen: *Zeichen = @ptrCast(library);
     zeichen.freeGlyph(texture.*);
 }
@@ -143,7 +166,7 @@ pub const zeichen_ShapeTextOptions = extern struct {
     orientation: zeichen_Orientation = .horizontal,
 };
 
-pub export fn zeichen_shape_text_utf8(library: zeichen_Library, options: zeichen_ShapeTextOptions, out_glyphs: *[*]const zeichen_ShapedGlyph, out_count: *usize) zeichen_Result {
+pub fn zeichen_shape_text_utf8(library: zeichen_Library, options: zeichen_ShapeTextOptions, out_glyphs: *[*]const zeichen_ShapedGlyph, out_count: *usize) callconv(.c) zeichen_Result {
     const zeichen: *Zeichen = @ptrCast(library);
 
     const segments = zeichen.allocator.alloc(Zeichen.ShapeTextSegment, options.segment_count) catch |err| {
@@ -174,7 +197,7 @@ pub export fn zeichen_shape_text_utf8(library: zeichen_Library, options: zeichen
     return .ok;
 }
 
-pub export fn zeichen_free_shape(library: zeichen_Library, glyphs: [*]const zeichen_ShapedGlyph, count: usize) void {
+pub fn zeichen_free_shape(library: zeichen_Library, glyphs: [*]const zeichen_ShapedGlyph, count: usize) callconv(.c) void {
     const zeichen: *Zeichen = @ptrCast(library);
     zeichen.freeShape(glyphs[0..count]);
 }

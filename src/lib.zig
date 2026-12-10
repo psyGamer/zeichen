@@ -17,21 +17,21 @@ const Library = @This();
 const SystemBackend = switch (build_options.system_backend) {
     .none => void,
 };
-const has_system_backend = SystemBackend != void;
+pub const has_system_backend = SystemBackend != void;
 
 /// Backend which is responsible for rendering glyphs.
 const RenderBackend = switch (build_options.render_backend) {
     .none => void,
     .freetype => @import("backend/freetype.zig"),
 };
-const has_render_backend = RenderBackend != void;
+pub const has_render_backend = RenderBackend != void;
 
 /// Backend which is responsible for shaping text.
 const ShapeBackend = switch (build_options.shape_backend) {
     .none => void,
     .kb => @import("backend/kb.zig"),
 };
-const has_shape_backend = ShapeBackend != void;
+pub const has_shape_backend = ShapeBackend != void;
 
 /// Rendering and shaping are both handles by the same backend.
 const share_render_shape = RenderBackend == ShapeBackend and RenderBackend != void and ShapeBackend != void;

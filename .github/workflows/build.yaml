@@ -1,0 +1,220 @@
+name: Build shared library
+
+on:
+  push:
+    paths:
+      - 'src/*'
+      - 'build.zig'
+      - 'build.zig.zon'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  ZLIB_VERSION: "1.3.2"
+  LIBPNG_VERSION: "1.6.55"
+  FREETYPE_VERSION: "2.15.0"
+
+  CFLAGS: "-O3"
+  MESON_BUILD_TYPE: "release"
+  CMAKE_BUILD_TYPE: "Release"
+  ZIG_VERSION: "0.17.1"
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - name: Windows x64
+            os: windows-latest
+            platform: windows
+            architecture: x86_64
+            target: x86_64-windows-gnu
+            msys2_system: mingw64
+            msys2_env: x86_64
+
+          - name: Linux x64
+            os: ubuntu-latest
+            platform: linux
+            architecture: x86_64
+            target: x86_64-linux-gnu
+
+          - name: macOS x64
+            os: macos-15-intel
+            platform: macos
+            architecture: x86_64
+            target: x86_64-macos
+
+    name: Zeichen (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+
+    env:
+      # Keep support for old macOS versions
+      MACOSX_DEPLOYMENT_TARGET: 10.12
+
+    defaults:
+      run:
+        shell: ${{ matrix.platform == 'windows' && 'msys2 {0}' || 'bash' }}
+
+    steps:
+      # Setup
+      - name: Install dependencies (Windows)
+        uses: msys2/setup-msys2@v2
+        if: ${{ matrix.platform == 'windows' }}
+        with:
+          msystem: ${{ matrix.msys2_system }}
+          install: >-
+            git
+            curl
+            make
+            unzip
+            mingw-w64-${{ matrix.msys2_env }}-gcc
+            mingw-w64-${{ matrix.msys2_env }}-cmake
+            mingw-w64-${{ matrix.msys2_env }}-ninja
+            mingw-w64-${{ matrix.msys2_env }}-pkgconf
+
+      - name: Install dependencies (Linux)
+        if: ${{ matrix.platform == 'linux' }}
+        shell: sh
+        run: sudo apt-get install -y bash make cmake ninja-build pkgconf git curl
+
+      - name: Install dependencies (macOS)
+        if: ${{ matrix.platform == 'macos' }}
+        shell: sh
+        run: brew install bash
+
+      - name: Set up Debian 10 sysroot (Linux)
+        if: ${{ matrix.platform == 'linux' }}
+        uses: psyGamer/setup-sysroot@9939fd88a2cdc7d4ba0f942b5c384f8ef2e5b9b5
+        with:
+          toolchain: x86_64-debian10-linux-gnu
+
+      - name: Install Zig (Windows)
+        if: ${{ matrix.platform == 'windows' }}
+        run: |
+          # The setup-zig action doesn't seem to work too well with MinGW, so just do it manually
+          curl --retry 5 -O -L https://ziglang.org/download/${{ env.ZIG_VERSION }}/zig-${{ matrix.architecture }}-${{ matrix.platform }}-${{ env.ZIG_VERSION }}.zip
+          unzip zig-${{ matrix.architecture }}-${{ matrix.platform }}-${{ env.ZIG_VERSION }}.zip -q
+
+          echo "ZIG_DIR=$(pwd)/zig-${{ matrix.architecture }}-${{ matrix.platform }}-${{ env.ZIG_VERSION }}" >> $GITHUB_ENV
+
+      - name: Install Zig (Linux & macOS)
+        if: ${{ matrix.platform != 'windows' }}
+        uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+      
+      - name: Create install prefix
+        run: |
+          mkdir -p prefix
+          echo "PREFIX=$(pwd)/prefix" >> $GITHUB_ENV
+          echo "PKG_CONFIG_PATH=$(pwd)/prefix/lib/pkgconfig" >> $GITHUB_ENV
+
+      # zlib
+      - name: Build zlib
+        run: |
+          curl --retry 5 -O -L https://github.com/madler/zlib/releases/download/v${{ env.ZLIB_VERSION }}/zlib-${{ env.ZLIB_VERSION }}.tar.gz
+          tar xzf zlib-${{ env.ZLIB_VERSION }}.tar.gz
+          cd zlib-${{ env.ZLIB_VERSION }}
+
+          cmake -B build -G Ninja \
+            -DZLIB_BUILD_SHARED=OFF \
+            -DZLIB_BUILD_STATIC=ON \
+            -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+            -DCMAKE_PREFIX_PATH=${{ env.PREFIX }} \
+            -DCMAKE_INSTALL_PREFIX=${{ env.PREFIX }} \
+            -DCMAKE_BUILD_TYPE=${{ env.CMAKE_BUILD_TYPE }}
+
+          cmake --build build --config ${{ env.CMAKE_BUILD_TYPE }}
+          cmake --install build --config ${{ env.CMAKE_BUILD_TYPE }}
+
+          # Windows likes to be quirky and not like the other girls 💅
+          if [ "x${{ runner.os }}" = "xWindows" ]; then
+            mv ${{ env.PREFIX }}/lib/libzs.a ${{ env.PREFIX }}/lib/libz.a
+          fi
+
+      # libpng
+      - name: Build libpng
+        run: |
+          curl --retry 5 -O -L https://download.sourceforge.net/libpng/libpng-${{ env.LIBPNG_VERSION }}.tar.gz
+          tar xzf libpng-${{ env.LIBPNG_VERSION }}.tar.gz
+          cd libpng-${{ env.LIBPNG_VERSION }}
+          
+          cmake -B build -G Ninja \
+            -DPNG_SHARED=OFF \
+            -DPNG_STATIC=ON \
+            -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+            -DCMAKE_PREFIX_PATH=${{ env.PREFIX }} \
+            -DCMAKE_INSTALL_PREFIX=${{ env.PREFIX }} \
+            -DCMAKE_BUILD_TYPE=${{ env.CMAKE_BUILD_TYPE }}
+
+          cmake --build build --config ${{ env.CMAKE_BUILD_TYPE }}
+          cmake --install build --config ${{ env.CMAKE_BUILD_TYPE }}
+
+      # FreeType
+      - name: Build FreeType
+        run: |
+          curl --retry 5 -O -L https://download.sourceforge.net/freetype/freetype-${{ env.FREETYPE_VERSION }}.tar.gz
+          tar xzf freetype-${{ env.FREETYPE_VERSION }}.tar.gz
+          cd freetype-${{ env.FREETYPE_VERSION }}
+          
+          cmake -B build -G Ninja \
+            -DFT_REQUIRE_ZLIB=TRUE \
+            -DFT_REQUIRE_PNG=TRUE \
+            -DFT_DISABLE_BZIP2=TRUE \
+            -DFT_DISABLE_BROTLI=TRUE \
+            -DFT_DISABLE_HVF=TRUE \
+            -DBUILD_SHARED_LIBS=OFF \
+            -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+            -DCMAKE_PREFIX_PATH=${{ env.PREFIX }} \
+            -DCMAKE_INSTALL_PREFIX=${{ env.PREFIX }} \
+            -DCMAKE_BUILD_TYPE=${{ env.CMAKE_BUILD_TYPE }}
+
+          cmake --build build --config ${{ env.CMAKE_BUILD_TYPE }}
+          cmake --install build --config ${{ env.CMAKE_BUILD_TYPE }}
+
+      # Zeichen
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          path: 'zeichen'
+
+      - name: Build Zeichen
+        run: |
+          cd zeichen
+          
+          if [ "x${{ runner.os }}" = "xWindows" ]; then
+            export PATH=$PATH:${{ env.ZIG_DIR }}
+          fi
+          
+          # TODO: Select optimal backend for platforms once they exist
+          PKG_CONFIG_PATH=${{ env.PKG_CONFIG_PATH }} zig build \
+            --prefix ${{ env.PREFIX }} --search-prefix ${{ env.PREFIX }} \
+            -Dtarget=${{ matrix.target }} \
+            -Doptimize=ReleaseFast \
+            -Drender-backend=freetype \
+            -Dshape-backend=kb
+
+      # Upload
+      - name: Upload Artifacts (Windows)
+        uses: actions/upload-artifact@v7
+        if: ${{ matrix.platform == 'windows' }}
+        with:
+          path: prefix/bin/zeichen.dll
+          archive: false
+
+      - name: Upload Artifacts (macOS)
+        uses: actions/upload-artifact@v7
+        if: ${{ matrix.platform == 'macos' }}
+        with:
+          path: prefix/lib/libzeichen.dylib
+          archive: false
+
+      - name: Upload Artifacts (Linux)
+        uses: actions/upload-artifact@v7
+        if: ${{ matrix.platform == 'linux' }}
+        with:
+          path: prefix/lib/libzeichen.so
+          archive: false
+
