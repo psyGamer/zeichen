@@ -6,6 +6,7 @@ on:
       - 'src/*'
       - 'build.zig'
       - 'build.zig.zon'
+      - '.github/workflows/build.yaml'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -41,17 +42,25 @@ jobs:
             target: x86_64-linux-gnu
 
           - name: macOS x64
-            os: macos-15-intel
+            os: macos-latest
             platform: macos
             architecture: x86_64
             target: x86_64-macos
+
+          - name: macOS ARM64
+            os: macos-latest
+            platform: macos
+            architecture: arm64
+            target: aarch64-macos
 
     name: Zeichen (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
 
     env:
       # Keep support for old macOS versions
-      MACOSX_DEPLOYMENT_TARGET: 10.12
+      MACOSX_DEPLOYMENT_TARGET: "10.12"
+      # Support both x86_64 and ARM64 in a universal binary
+      CMAKE_OSX_ARCHITECTURES: ${{ matrix.architecture }}
 
     defaults:
       run:
@@ -180,15 +189,35 @@ jobs:
         with:
           path: 'zeichen'
 
-      - name: Build Zeichen
+      # TODO: Select optimal backend for platforms once they exist
+      - name: Build Zeichen (Windows)
+        if: ${{ matrix.platform == 'windows' }}
+        working-directory: zeichen
         run: |
-          cd zeichen
-          
-          if [ "x${{ runner.os }}" = "xWindows" ]; then
-            export PATH=$PATH:${{ env.ZIG_DIR }}
-          fi
-          
-          # TODO: Select optimal backend for platforms once they exist
+          export PATH=$PATH:${{ env.ZIG_DIR }}
+
+          PKG_CONFIG_PATH=${{ env.PKG_CONFIG_PATH }} zig build \
+            --prefix ${{ env.PREFIX }} --search-prefix ${{ env.PREFIX }} \
+            -Dtarget=${{ matrix.target }} \
+            -Doptimize=ReleaseFast \
+            -Drender-backend=freetype \
+            -Dshape-backend=kb
+
+      - name: Build Zeichen (Linux)
+        if: ${{ matrix.platform == 'linux' }}
+        working-directory: zeichen
+        run: |
+          PKG_CONFIG_PATH=${{ env.PKG_CONFIG_PATH }} zig build \
+            --prefix ${{ env.PREFIX }} --search-prefix ${{ env.PREFIX }} \
+            -Dtarget=${{ matrix.target }} \
+            -Doptimize=ReleaseFast \
+            -Drender-backend=freetype \
+            -Dshape-backend=kb
+
+      - name: Build Zeichen (macOS)
+        if: ${{ matrix.platform == 'macos' }}
+        working-directory: zeichen
+        run: |
           PKG_CONFIG_PATH=${{ env.PKG_CONFIG_PATH }} zig build \
             --prefix ${{ env.PREFIX }} --search-prefix ${{ env.PREFIX }} \
             -Dtarget=${{ matrix.target }} \
@@ -201,20 +230,45 @@ jobs:
         uses: actions/upload-artifact@v7
         if: ${{ matrix.platform == 'windows' }}
         with:
+          name: zeichen-win-${{ matrix.architecture }}
           path: prefix/bin/zeichen.dll
-          archive: false
-
-      - name: Upload Artifacts (macOS)
-        uses: actions/upload-artifact@v7
-        if: ${{ matrix.platform == 'macos' }}
-        with:
-          path: prefix/lib/libzeichen.dylib
-          archive: false
+          archive: true
 
       - name: Upload Artifacts (Linux)
         uses: actions/upload-artifact@v7
         if: ${{ matrix.platform == 'linux' }}
         with:
+          name: zeichen-linux-${{ matrix.architecture }}
           path: prefix/lib/libzeichen.so
-          archive: false
+          archive: true
 
+      - name: Upload Artifacts (macOS)
+        uses: actions/upload-artifact@v7
+        if: ${{ matrix.platform == 'macos' }}
+        with:
+          name: zeichen-osx-${{ matrix.architecture }}
+          path: prefix/lib/libzeichen.dylib
+          archive: true
+
+  macos-universal:
+    name: Zeichen (macOS Universal)
+    runs-on: macos-latest
+    needs: [build]
+
+    steps:
+      - name: Download macOS binaries
+        uses: actions/download-artifact@v8
+        with:
+          pattern: zeichen-osx-*
+
+      - name: Merge x86_64 and ARM binaries
+        run: lipo -create -output libzeichen.dylib zeichen-osx-x86_64/libzeichen.dylib zeichen-osx-arm64/libzeichen.dylib
+      
+      - name: Upload Artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: zeichen-osx-universal
+          path: libzeichen.dylib
+          archive: true
+
+  
